@@ -2,10 +2,11 @@
   (:requirements :typing :negative-preconditions :durative-actions :numeric-fluents :conditional-effects)
 
   (:types
+    ;; люди — частный случай цели поиска (found/search); подтипы объявлять до типов без родителя
+    person - target
     robot
     location
     object
-    person
     target  ; цель для поиска (может быть человеком, другим роботом, докстанцией и т.п.)
   )
 
