@@ -1,5 +1,5 @@
 (define (domain mobile_robot_extended)
-  (:requirements :typing :negative-preconditions :durative-actions :numeric-fluents :conditional-effects)
+  (:requirements :typing :negative-preconditions :durative-actions :fluents :conditional-effects)
 
   (:types
     ;; люди — частный случай цели поиска (found/search); подтипы объявлять до типов без родителя
@@ -37,70 +37,80 @@
     (cost)  ; суммарная стоимость выполнения плана (например, время, энергия и т.п.)
   )
 
+  ;; PlanSys2's executor runs durative actions only; durations are nominal (seconds).
+
   ;; Действие перемещения между локациями
-  (:action move
+  (:durative-action move
     :parameters (?r - robot ?from - location ?to - location)
-    :precondition (at ?r ?from)
+    :duration (= ?duration 10)
+    :condition (at start (at ?r ?from))
     :effect (and
-              (not (at ?r ?from))
-              (at ?r ?to)
-              (increase (cost) 1)
+              (at start (not (at ?r ?from)))
+              (at end (at ?r ?to))
+              (at end (increase (cost) 1))
             )
   )
 
   ;; Действие посещения локации (отметить как посещённую)
-  (:action visit
+  (:durative-action visit
     :parameters (?r - robot ?l - location)
-    :precondition (at ?r ?l)
-    :effect (visited ?l)
+    :duration (= ?duration 1)
+    :condition (at start (at ?r ?l))
+    :effect (at end (visited ?l))
   )
 
   ;; Действие патрулирования: переход от текущей точки к следующей (зацикленное перемещение)
-  (:action patrol_move
+  (:durative-action patrol_move
     :parameters (?r - robot ?current - location ?next - location)
-    :precondition (and (at ?r ?current) (patrol_point ?next))
+    :duration (= ?duration 10)
+    :condition (and (at start (at ?r ?current)) (at start (patrol_point ?next)))
     :effect (and
-              (not (at ?r ?current))
-              (at ?r ?next)
-              (increase (cost) 1)
+              (at start (not (at ?r ?current)))
+              (at end (at ?r ?next))
+              (at end (increase (cost) 1))
             )
   )
 
-  ;; Действие следования за человеком
-  (:action follow_person
+  ;; Действие следования за человеком: робот уходит из текущей локации к человеку
+  (:durative-action follow_person
     :parameters (?r - robot ?p - person ?current - location ?target - location)
-    :precondition (and
-                    (at ?r ?current)
-                    (person_at ?p ?target)
-                  )
+    :duration (= ?duration 10)
+    :condition (and
+                 (at start (at ?r ?current))
+                 (at start (person_at ?p ?target))
+               )
     :effect (and
-              (following ?r ?p)
-              (at ?r ?target)  ; перемещаем робота в локацию, где находится человек
-              (increase (cost) 1)
+              (at start (not (at ?r ?current)))
+              (at end (following ?r ?p))
+              (at end (at ?r ?target))  ; перемещаем робота в локацию, где находится человек
+              (at end (increase (cost) 1))
             )
   )
 
   ;; Действие поиска цели в текущей локации
-  (:action search
+  (:durative-action search
     :parameters (?r - robot ?l - location ?t - target)
-    :precondition (at ?r ?l)
-    :effect (found ?r ?t)
+    :duration (= ?duration 5)
+    :condition (at start (at ?r ?l))
+    :effect (at end (found ?r ?t))
   )
 
   ;; Действие ожидания (робот остаётся на месте)
-  (:action wait
+  (:durative-action wait
     :parameters (?r - robot ?l - location)
-    :precondition (at ?r ?l)
-    :effect (increase (cost) 1)
+    :duration (= ?duration 5)
+    :condition (at start (at ?r ?l))
+    :effect (at end (increase (cost) 1))
   )
 
   ;; Действие ожидания с видеонаблюдением
-  (:action wait_and_watch
+  (:durative-action wait_and_watch
     :parameters (?r - robot ?l - location)
-    :precondition (at ?r ?l)
+    :duration (= ?duration 5)
+    :condition (at start (at ?r ?l))
     :effect (and
-              (video_active ?r)
-              (increase (cost) 1)
+              (at end (video_active ?r))
+              (at end (increase (cost) 1))
             )
   )
 )

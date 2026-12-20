@@ -23,8 +23,12 @@ find_package(lifecycle_msgs REQUIRED)
 find_package(plansys2_upf_plan_solver REQUIRED)
 find_package(plansys2_problem_expert REQUIRED)
 find_package(plansys2_pddl_parser REQUIRED)
+find_package(plansys2_planner REQUIRED)
+find_package(plansys2_domain_expert REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(CURL REQUIRED)
+find_package(tf2 REQUIRED)
+find_package(tf2_ros REQUIRED)
 
 include_directories(include)
 
@@ -84,8 +88,10 @@ ament_target_dependencies(follow_person_action_node
 )
 
 add_executable(move_action_node src/move_action_node.cpp)
+target_link_libraries(move_action_node robot_planner_nl)
 ament_target_dependencies(move_action_node
   rclcpp
+  std_msgs
   plansys2_executor
   rclcpp_action
   nav2_msgs
@@ -93,8 +99,10 @@ ament_target_dependencies(move_action_node
 )
 
 add_executable(patrol_move_action_node src/patrol_move_action_node.cpp)
+target_link_libraries(patrol_move_action_node robot_planner_nl)
 ament_target_dependencies(patrol_move_action_node
   rclcpp
+  std_msgs
   plansys2_executor
   rclcpp_action
   nav2_msgs
@@ -151,21 +159,33 @@ ament_target_dependencies(goal_gateway
   rclcpp
   std_msgs
   plansys2_problem_expert
+  plansys2_domain_expert
+  plansys2_planner
+  plansys2_executor
   plansys2_pddl_parser
 )
 
 add_executable(pddl_aggregator pddl_aggregator/src/pddl_aggregator.cpp)
+target_link_libraries(pddl_aggregator robot_planner_nl)
 ament_target_dependencies(pddl_aggregator
   rclcpp
   std_msgs
   std_srvs
   ament_index_cpp
+  plansys2_msgs
+  plansys2_problem_expert
 )
+
+# The robot's own facts (zone it stands in) as a PDDL fragment for pddl_aggregator.
+add_executable(robot_state_node src/robot_state_node.cpp)
+target_link_libraries(robot_state_node robot_planner_nl)
+ament_target_dependencies(robot_state_node rclcpp std_msgs tf2 tf2_ros)
 
 # Установка исполняемых файлов
 install(TARGETS
   robot_planner
   pddl_aggregator
+  robot_state_node
   goal_gateway
   ask_charge_action_node
   charge_action_node
@@ -207,6 +227,8 @@ add_library(robot_planner_nl SHARED
   src/nl/pddl.cpp
   src/nl/llm_types.cpp
   src/nl/translator.cpp
+  src/problem_merge.cpp
+  src/zones.cpp
 )
 target_include_directories(robot_planner_nl PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -239,6 +261,11 @@ if(BUILD_TESTING)
   if(TARGET test_nl)  # not created when gtest is missing
     target_compile_definitions(test_nl PRIVATE TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(test_nl robot_planner_nl)
+  endif()
+  ament_add_gtest(test_world test/test_world.cpp)
+  if(TARGET test_world)
+    target_compile_definitions(test_world PRIVATE TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(test_world robot_planner_nl)
   endif()
 endif()
 
