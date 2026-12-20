@@ -25,3 +25,23 @@ pddl_aggregator:
     people_predicate: "person_at"
     objects_predicate: ""
     robots_predicate: "at"
+
+nl_goal:
+  ros__parameters:
+    # pluginlib class of robot_planner::nl::LlmBackend; its own parameters go under llm.*
+    llm_backend: "robot_planner/LlamaCppServerBackend"
+    llm:
+      url: "http://127.0.0.1:8080"
+      timeout: 60.0
+      extra: '{"chat_template_kwargs": {"enable_thinking": false}}'
+    language: "ru"                     # replies: ru or en
+    domain_file: "pddl/domain.pddl"    # used when /pddl/get_domain does not answer
+    problem_file: ""                   # used when /pddl/get_problem does not answer
+    nl_config: "config/nl_objects.json"
+    synonyms_file: "~/.ros/robot_planner/nl_synonyms.json"
+    command_topic: "/robot_planner/command"
+    reply_topic: "/robot_planner/reply"
+    goal_topic: "/robot_planner/goal"
+    status_topic: "/robot_planner/nl_status"
+    question_timeout: 60.0
+    publish_goal: true

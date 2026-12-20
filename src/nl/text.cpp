@@ -1,0 +1,244 @@
+#include "robot_planner/nl/text.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <map>
+#include <set>
+
+namespace robot_planner::nl
+{
+namespace
+{
+
+std::u32string decode(const std::string & s, std::vector<std::size_t> * offsets = nullptr)
+{
+  std::u32string out;
+  std::size_t i = 0;
+  while (i < s.size()) {
+    const auto c = static_cast<unsigned char>(s[i]);
+    std::size_t n = c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xE ? 3 : (c >> 3) == 0x1E ? 4 : 1;
+    if (i + n > s.size()) {
+      n = 1;
+    }
+    char32_t cp = n == 1 ? c : n == 2 ? (c & 0x1F) : n == 3 ? (c & 0x0F) : (c & 0x07);
+    for (std::size_t k = 1; k < n; ++k) {
+      cp = (cp << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3F);
+    }
+    if (offsets) {
+      offsets->push_back(i);
+    }
+    out.push_back(cp);
+    i += n;
+  }
+  if (offsets) {
+    offsets->push_back(s.size());
+  }
+  return out;
+}
+
+std::string encode(const std::u32string & s)
+{
+  std::string out;
+  for (char32_t cp : s) {
+    if (cp < 0x80) {
+      out += static_cast<char>(cp);
+    } else if (cp < 0x800) {
+      out += static_cast<char>(0xC0 | (cp >> 6));
+      out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+      out += static_cast<char>(0xE0 | (cp >> 12));
+      out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+      out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+      out += static_cast<char>(0xF0 | (cp >> 18));
+      out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+      out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+      out += static_cast<char>(0x80 | (cp & 0x3F));
+    }
+  }
+  return out;
+}
+
+bool isLetter(char32_t c)
+{
+  return (c >= U'a' && c <= U'z') || (c >= U'A' && c <= U'Z') ||
+         (c >= 0xC0 && c <= 0x24F && c != 0xD7 && c != 0xF7) || (c >= 0x400 && c <= 0x4FF);
+}
+
+char32_t lower(char32_t c)
+{
+  if (c >= U'A' && c <= U'Z') {return c + 32;}
+  if (c >= 0x410 && c <= 0x42F) {return c + 0x20;}   // А-Я
+  if (c >= 0x400 && c <= 0x40F) {return c + 0x50;}   // Ѐ-Џ, Ё
+  if (c >= 0xC0 && c <= 0xDE && c != 0xD7) {return c + 0x20;}
+  return c;
+}
+
+const std::set<std::string> & stopWords()
+{
+  static const std::set<std::string> s = {
+    "на", "в", "во", "и", "к", "ко", "за", "из", "до", "по", "с", "со", "от", "у", "о", "об", "а", "но",
+    "или", "потом", "затем", "после", "там", "тут", "туда", "сюда", "её", "ее", "его", "их", "им", "ей",
+    "мне", "меня", "нам", "нас", "то", "это", "этот", "эта", "где", "что", "как", "пожалуйста", "теперь",
+    "сейчас", "сначала", "the", "a", "an", "to", "and", "then", "of", "in", "on", "at", "for", "from",
+    "me", "her", "him", "it", "there", "please", "now", "first"};
+  return s;
+}
+
+std::vector<std::u32string> endings()
+{
+  static const char * list[] = {
+    "а", "я", "у", "ю", "е", "о", "ы", "и", "ь", "й", "ом", "ем", "ам", "ям", "ах", "ях", "ой", "ей",
+    "ий", "ый", "ая", "яя", "ую", "юю", "ое", "ее", "ие", "ые", "ого", "ему", "ому", "ыми", "ими", "ами",
+    "ями", "ию", "ия", "ии", "ье", "ья", "ов", "ев", "ок", "ией", "ием", "иям", "иями", "иях", "ью", "s",
+    "es"};
+  std::vector<std::u32string> out;
+  for (const char * e : list) {
+    out.push_back(decode(e));
+  }
+  std::stable_sort(out.begin(), out.end(), [](const auto & a, const auto & b) {return a.size() > b.size();});
+  return out;
+}
+
+}  // namespace
+
+std::vector<WordSpan> wordSpans(const std::string & text)
+{
+  std::vector<std::size_t> off;
+  const auto u = decode(text, &off);
+  std::vector<WordSpan> out;
+  std::size_t i = 0;
+  while (i < u.size()) {
+    if (!isLetter(u[i])) {
+      ++i;
+      continue;
+    }
+    std::size_t j = i;
+    std::u32string w;
+    while (j < u.size() && isLetter(u[j])) {
+      w.push_back(lower(u[j]));
+      ++j;
+    }
+    out.push_back({encode(w), off[i], off[j]});
+    i = j;
+  }
+  return out;
+}
+
+std::vector<std::string> words(const std::string & text)
+{
+  std::vector<std::string> out;
+  for (auto & s : wordSpans(text)) {
+    out.push_back(std::move(s.word));
+  }
+  return out;
+}
+
+std::string toLower(const std::string & text)
+{
+  auto u = decode(text);
+  for (auto & c : u) {
+    c = lower(c);
+  }
+  return encode(u);
+}
+
+bool isAscii(const std::string & text)
+{
+  return std::all_of(text.begin(), text.end(), [](char c) {return static_cast<unsigned char>(c) < 0x80;});
+}
+
+std::size_t charCount(const std::string & text) {return decode(text).size();}
+
+std::string stem(const std::string & word)
+{
+  static const auto ends = endings();
+  const auto w = decode(toLower(word));
+  for (const auto & e : ends) {
+    if (w.size() >= e.size() + 3 && w.compare(w.size() - e.size(), e.size(), e) == 0) {
+      return encode(w.substr(0, w.size() - e.size()));
+    }
+  }
+  return encode(w);
+}
+
+bool stemsMatch(const std::string & a, const std::string & b)
+{
+  if (a == b) {
+    return true;
+  }
+  const auto ua = decode(a), ub = decode(b);
+  std::size_t n = 0;
+  while (n < ua.size() && n < ub.size() && ua[n] == ub[n]) {
+    ++n;
+  }
+  return n >= 5;
+}
+
+std::string translit(const std::string & text)
+{
+  static const std::map<char32_t, std::string> table = {
+    {U'а', "a"}, {U'б', "b"}, {U'в', "v"}, {U'г', "g"}, {U'д', "d"}, {U'е', "e"}, {U'ё', "e"},
+    {U'ж', "zh"}, {U'з', "z"}, {U'и', "i"}, {U'й', "i"}, {U'к', "k"}, {U'л', "l"}, {U'м', "m"},
+    {U'н', "n"}, {U'о', "o"}, {U'п', "p"}, {U'р', "r"}, {U'с', "s"}, {U'т', "t"}, {U'у', "u"},
+    {U'ф', "f"}, {U'х', "kh"}, {U'ц', "ts"}, {U'ч', "ch"}, {U'ш', "sh"}, {U'щ', "shch"}, {U'ъ', ""},
+    {U'ы', "y"}, {U'ь', ""}, {U'э', "e"}, {U'ю', "yu"}, {U'я', "ya"}};
+  std::string out;
+  for (char32_t c : decode(text)) {
+    const char32_t l = lower(c);
+    auto it = table.find(l);
+    if (it != table.end()) {
+      std::string t = it->second;
+      if (l != c && !t.empty()) {
+        t[0] = static_cast<char>(t[0] - 32);
+      }
+      out += t;
+    } else if (c < 0x80 && (std::isalnum(static_cast<int>(c)) || c == U'_')) {
+      out += static_cast<char>(c);
+    } else {
+      out += '_';
+    }
+  }
+  // collapse and trim underscores
+  std::string clean;
+  for (char ch : out) {
+    if (ch == '_' && (clean.empty() || clean.back() == '_')) {
+      continue;
+    }
+    clean += ch;
+  }
+  while (!clean.empty() && clean.back() == '_') {
+    clean.pop_back();
+  }
+  return clean;
+}
+
+bool isStopWord(const std::string & word) {return stopWords().count(word) > 0;}
+
+bool isPreposition(const std::string & word)
+{
+  static const std::set<std::string> s = {"на", "в", "во", "к", "ко", "за", "из", "до", "по", "с", "со", "от",
+    "у", "о", "об", "to", "into", "at", "in", "from"};
+  return s.count(word) > 0;
+}
+
+bool isMotionPreposition(const std::string & word)
+{
+  static const std::set<std::string> s = {"на", "в", "во", "к", "ко", "до", "за", "to", "into"};
+  return s.count(word) > 0;
+}
+
+bool isCancel(const std::string & text)
+{
+  const std::string t = toLower(text);
+  for (const char * k : {"не знаю", "неважно", "не важно", "отмена", "забудь", "cancel", "never mind",
+      "nevermind", "don't know", "dont know"})
+  {
+    if (t.find(k) != std::string::npos) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace robot_planner::nl

@@ -1,0 +1,7 @@
+<library path="robot_planner_llama_cpp_backend">
+  <class name="robot_planner/LlamaCppServerBackend"
+         type="robot_planner::nl::LlamaCppServerBackend"
+         base_class_type="robot_planner::nl::LlmBackend">
+    <description>nl_goal LLM backend: llama.cpp llama-server over HTTP with a GBNF grammar.</description>
+  </class>
+</library>

@@ -1,0 +1,531 @@
+#include "robot_planner/nl/translator.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <stdexcept>
+
+#include "robot_planner/nl/text.hpp"
+
+namespace robot_planner::nl
+{
+namespace
+{
+
+const std::map<std::string, std::map<std::string, std::string>> & messages()
+{
+  static const std::map<std::string, std::map<std::string, std::string>> m = {
+    {"ru", {{"ask", "Что значит «{phrase}»?"}, {"learned", "Понял: «{word}» — это {name}."},
+      {"ok", "Выполняю."}, {"none", "Это не задача для меня."},
+      {"cancel", "Не нашёл такого объекта, команду отменяю."}, {"invalid", "Не смог разобрать команду."},
+      {"error", "Ошибка, повторите команду."}}},
+    {"en", {{"ask", "What does \"{phrase}\" mean?"}, {"learned", "Got it: \"{word}\" is {name}."},
+      {"ok", "On it."}, {"none", "That is not a task for me."},
+      {"cancel", "I don't know such an object, cancelling."},
+      {"invalid", "I could not understand the command."}, {"error", "Error, please repeat the command."}}},
+  };
+  return m;
+}
+
+std::string replaceAll(std::string s, const std::string & from, const std::string & to)
+{
+  for (std::size_t p = s.find(from); p != std::string::npos; p = s.find(from, p + to.size())) {
+    s.replace(p, from.size(), to);
+  }
+  return s;
+}
+
+// Apply f to every token that is not a paren or whitespace: "(at r1 x)" -> f("at"), f("r1"), f("x").
+template<typename F>
+std::string mapTokens(const std::string & s, F f)
+{
+  std::string out, tok;
+  auto flush = [&]() {
+      if (!tok.empty()) {
+        out += f(tok);
+        tok.clear();
+      }
+    };
+  for (char c : s) {
+    if (c == '(' || c == ')' || std::isspace(static_cast<unsigned char>(c))) {
+      flush();
+      out += c;
+    } else {
+      tok += c;
+    }
+  }
+  flush();
+  return out;
+}
+
+std::vector<ChatMessage> chat(const std::string & system, const std::string & user,
+                              const std::vector<std::pair<std::string, std::string>> & shots = {})
+{
+  std::vector<ChatMessage> m{{"system", system}};
+  for (const auto & [q, g] : shots) {
+    m.push_back({"user", "Command: " + q});
+    m.push_back({"assistant", g});
+  }
+  m.push_back({"user", "Command: " + user});
+  return m;
+}
+
+std::string join(const std::vector<std::string> & v, const std::string & sep)
+{
+  std::string out;
+  for (std::size_t i = 0; i < v.size(); ++i) {
+    out += (i ? sep : "") + v[i];
+  }
+  return out;
+}
+
+}  // namespace
+
+NlSpec NlSpec::fromJson(const nlohmann::json & j)
+{
+  NlSpec s;
+  if (j.contains("objects")) {
+    for (auto & [k, v] : j["objects"].items()) {
+      s.objects.emplace_back(toLower(k), toLower(v.get<std::string>()));
+    }
+  }
+  if (j.contains("labels")) {
+    for (auto & [k, v] : j["labels"].items()) {
+      s.labels[toLower(k)] = v.get<std::string>();
+    }
+  }
+  if (j.contains("names")) {
+    for (auto & [k, v] : j["names"].items()) {
+      s.names[toLower(k)] = v.get<std::vector<std::string>>();
+    }
+  }
+  if (j.contains("type_map")) {
+    for (auto & [k, v] : j["type_map"].items()) {
+      s.type_map[toLower(k)] = toLower(v.get<std::string>());
+    }
+  }
+  if (j.contains("examples")) {
+    for (auto & e : j["examples"]) {
+      s.examples.emplace_back(e.at(0).get<std::string>(), e.at(1).get<std::string>());
+    }
+  }
+  return s;
+}
+
+nlohmann::json Result::toJson() const
+{
+  nlohmann::json j = {{"kind", kind}, {"cmd", cmd}, {"raw", raw}, {"seconds", seconds}};
+  if (!goal.empty()) {j["goal"] = goal;}
+  if (!question.empty()) {
+    j["question"] = question;
+    j["word"] = word;
+    j["phrase"] = phrase;
+    j["guess"] = guess;
+    j["unsupported"] = unsupported;
+  }
+  if (!notes.empty()) {j["notes"] = notes;}
+  if (!learned.empty()) {j["learned"] = learned;}
+  return j;
+}
+
+Translator::Translator(GenerateFn llm, const std::string & domain_text, const ObjectList & objects,
+                       NlSpec spec, std::string synonyms_file, std::string language, int max_goal_atoms)
+: llm_(std::move(llm)), domain_(parseDomain(domain_text)), spec_(std::move(spec)),
+  synonyms_file_(std::move(synonyms_file)), language_(std::move(language)), max_goal_atoms_(max_goal_atoms)
+{
+  if (!messages().count(language_)) {
+    throw std::invalid_argument("unsupported language '" + language_ + "' (ru, en)");
+  }
+  if (!synonyms_file_.empty() && std::filesystem::exists(synonyms_file_)) {
+    std::ifstream in(synonyms_file_);
+    learned_ = nlohmann::json::parse(in).get<std::map<std::string, std::vector<std::string>>>();
+  }
+  setObjects(objects);
+}
+
+std::string Translator::message(const std::string & key) const
+{
+  return messages().at(language_).at(key);
+}
+
+void Translator::setObjects(const ObjectList & objects)
+{
+  ObjectList ids;
+  for (const auto & [o, t] : objects) {
+    const auto lt = toLower(t);
+    auto m = spec_.type_map.find(lt);
+    ids.emplace_back(toLower(o), m == spec_.type_map.end() ? lt : m->second);
+  }
+  if (have_objects_ && ids == ids_) {
+    return;
+  }
+  have_objects_ = true;
+  ids_ = ids;
+  type_of_.clear();
+  label_.clear();
+  back_.clear();
+  lab_objects_.clear();
+  // ASCII labels for the model: some grammar engines split multi-byte characters
+  std::set<std::string> used;
+  ObjectList lab_objects;
+  for (const auto & [o, t] : ids_) {
+    type_of_[o] = t;
+    std::vector<std::string> cand;
+    if (auto it = spec_.labels.find(o); it != spec_.labels.end()) {
+      cand.push_back(it->second);
+    }
+    if (auto it = spec_.names.find(o); it != spec_.names.end()) {
+      for (const auto & n : it->second) {
+        cand.push_back(translit(n));
+      }
+    }
+    cand.push_back(o);
+    std::string lab = o;
+    for (const auto & c : cand) {
+      if (!c.empty() && isAscii(c) && !used.count(toLower(c))) {
+        lab = c;
+        break;
+      }
+    }
+    label_[o] = lab;
+    used.insert(toLower(lab));
+    back_[toLower(lab)] = o;
+    lab_objects.emplace_back(lab, t);
+    lab_objects_[toLower(lab)] = t;
+  }
+  grammar_ = buildGrammar(domain_, lab_objects, true, max_goal_atoms_);
+  std::string robot_label = "robot";
+  for (const auto & [o, t] : ids_) {
+    if (t == "robot") {
+      robot_label = label_[o];
+      break;
+    }
+  }
+  shots_.clear();
+  for (const auto & [q, g] : spec_.examples) {
+    shots_.emplace_back(q, toModel(replaceAll(g, "$robot", robot_label)));
+  }
+}
+
+std::string Translator::toModel(const std::string & goal) const
+{
+  return mapTokens(goal, [&](const std::string & t) {
+             auto it = label_.find(t);
+             return it == label_.end() ? t : it->second;
+           });
+}
+
+std::string Translator::toIds(const std::string & goal) const
+{
+  return mapTokens(goal, [&](const std::string & t) {
+             auto it = back_.find(toLower(t));
+             return it == back_.end() ? t : it->second;
+           });
+}
+
+std::vector<std::string> Translator::knownNames(const std::string & o) const
+{
+  std::vector<std::string> out;
+  if (auto it = spec_.names.find(o); it != spec_.names.end()) {
+    out = it->second;
+  }
+  if (auto it = learned_.find(o); it != learned_.end()) {
+    out.insert(out.end(), it->second.begin(), it->second.end());
+  }
+  return out;
+}
+
+std::vector<std::string> Translator::allNames(const std::string & o) const
+{
+  auto out = knownNames(o);
+  out.push_back(label_.at(o));
+  out.push_back(o);
+  return out;
+}
+
+std::string Translator::displayName(const std::string & o) const
+{
+  auto it = spec_.names.find(o);
+  return it != spec_.names.end() && !it->second.empty() ? it->second[0] : o;
+}
+
+std::pair<std::vector<std::string>, std::map<std::size_t, std::string>> Translator::mentions(
+  const std::string & text) const
+{
+  const auto ws = words(text);
+  std::vector<std::string> st;
+  for (const auto & w : ws) {
+    st.push_back(stem(w));
+  }
+  std::map<std::size_t, std::string> found;
+  for (const auto & [o, t] : ids_) {
+    for (const auto & name : allNames(o)) {
+      std::vector<std::string> ns;
+      for (const auto & w : words(name)) {
+        if (!isStopWord(w)) {
+          ns.push_back(stem(w));
+        }
+      }
+      if (ns.empty()) {
+        continue;
+      }
+      std::vector<std::size_t> hits;
+      for (const auto & n : ns) {
+        for (std::size_t i = 0; i < st.size(); ++i) {
+          if (stemsMatch(st[i], n)) {
+            hits.push_back(i);
+            break;
+          }
+        }
+      }
+      if (hits.size() == ns.size()) {
+        for (auto h : hits) {
+          found.emplace(h, o);  // first object wins
+        }
+      }
+    }
+  }
+  return {ws, found};
+}
+
+std::string Translator::annotate(const std::string & text) const
+{
+  const auto found = mentions(text).second;
+  const auto spans = wordSpans(text);
+  std::string out;
+  std::size_t last = 0;
+  for (std::size_t i = 0; i < spans.size(); ++i) {
+    if (auto it = found.find(i); it != found.end()) {
+      out += text.substr(last, spans[i].end - last) + " [=" + label_.at(it->second) + "]";
+      last = spans[i].end;
+    }
+  }
+  return out + text.substr(last);
+}
+
+std::string Translator::systemPrompt() const
+{
+  std::string s =
+    "You convert an operator command (often Russian) into a PDDL goal for a task planner.\n"
+    "Decompose the command into every fact that must be true when the task is done.\n"
+    "Use only these goal predicates:\n";
+  for (const auto & name : grammar_.goalPredicates) {
+    std::vector<std::string> params;
+    for (const auto & p : domain_.predicates.at(name)) {
+      params.push_back(p.var + " - " + p.type);
+    }
+    s += "(" + name + " " + join(params, " ") + ")";
+    if (auto d = domain_.descriptions.find(name); d != domain_.descriptions.end()) {
+      s += "  ; " + d->second;
+    }
+    s += "\n";
+  }
+  s += "Objects (also called):\n";
+  for (const auto & [o, t] : ids_) {
+    const auto n = knownNames(o);
+    s += label_.at(o) + " - " + t + (n.empty() ? "" : " (" + join(n, ", ") + ")") + "\n";
+  }
+  s += "Words marked [=x] in the command refer to object x.\n";
+  s += "Answer with one line: (and <facts>) or NONE if it is not a task for the robot.";
+  return s;
+}
+
+Result Translator::translate(const std::string & cmd)
+{
+  const auto gen = llm_(chat(systemPrompt(), annotate(cmd), shots_), grammar_.ebnf, 96);
+  Result res;
+  res.cmd = cmd;
+  res.raw = gen.text;
+  res.seconds = gen.seconds;
+  const auto v = validate(gen.text, domain_, lab_objects_, grammar_.goalPredicates);
+  if (!v.goal) {
+    res.kind = "invalid";
+    res.notes = v.notes;
+    return res;
+  }
+  const auto [ws, found] = mentions(cmd);
+  std::vector<std::size_t> cand, after_prep;
+  for (std::size_t i = 0; i < ws.size(); ++i) {
+    if (!found.count(i) && !isStopWord(ws[i]) && charCount(ws[i]) > 2) {
+      cand.push_back(i);
+    }
+  }
+  if (cand.size() > 1 && cand[0] == 0) {
+    cand.erase(cand.begin());  // commands start with the verb
+  }
+  for (auto i : cand) {
+    if (i > 0 && isPreposition(ws[i - 1])) {
+      after_prep.push_back(i);
+    }
+  }
+  auto ask = [&](const std::vector<std::size_t> & cands, const std::string & guess) {
+      const auto i = cands.size() == 1 ? cands[0] : pickUnknown(cmd, ws, cands);
+      res.kind = "ask";
+      res.word = ws[i];
+      res.phrase = i > 0 && isPreposition(ws[i - 1]) ? ws[i - 1] + " " + ws[i] : ws[i];
+      res.guess = guess;
+      res.question = replaceAll(message("ask"), "{phrase}", res.phrase);
+      return res;
+    };
+
+  if (*v.goal == "NONE") {
+    // "Съезди в переговорку": not a question, unknown word right after a motion preposition
+    std::vector<std::size_t> moving;
+    for (auto i : after_prep) {
+      if (isMotionPreposition(ws[i - 1])) {
+        moving.push_back(i);
+      }
+    }
+    if (!moving.empty() && cmd.find('?') == std::string::npos) {
+      return ask(moving, "NONE");
+    }
+    res.kind = "none";
+    res.goal = "NONE";
+    return res;
+  }
+  const auto goal = toIds(*v.goal);
+  std::set<std::string> mentioned;
+  for (const auto & [i, o] : found) {
+    mentioned.insert(o);
+  }
+  mapTokens(goal, [&](const std::string & t) {
+      auto it = type_of_.find(t);
+      if (it != type_of_.end() && it->second != "robot" && !mentioned.count(t) &&
+        std::find(res.unsupported.begin(), res.unsupported.end(), t) == res.unsupported.end())
+      {
+        res.unsupported.push_back(t);
+      }
+      return t;
+    });
+  std::sort(res.unsupported.begin(), res.unsupported.end());
+  if (!res.unsupported.empty() && !cand.empty()) {
+    return ask(after_prep.empty() ? cand : after_prep, goal);
+  }
+  res.unsupported.clear();
+  res.kind = "goal";
+  res.goal = goal;
+  res.notes = v.notes;
+  return res;
+}
+
+std::size_t Translator::pickUnknown(const std::string & cmd, const std::vector<std::string> & ws,
+                                    const std::vector<std::size_t> & cand)
+{
+  std::string listing, grammar = "root ::= ";
+  for (std::size_t n = 0; n < cand.size(); ++n) {
+    listing += (n ? " " : "") + std::to_string(n + 1) + ":" + ws[cand[n]];
+    grammar += (n ? " | " : "") + std::string("\"") + std::to_string(n + 1) + "\"";
+  }
+  const std::string system =
+    "A robot got a command with one word it does not know: a place, a person or a thing "
+    "(not an action verb). Answer with the number of that word.";
+  try {
+    const auto out = llm_({{"system", system}, {"user", "Command: " + cmd + "\nWords: " + listing}},
+                          grammar + "\n", 3);
+    const auto k = std::stoul(out.text);
+    if (k >= 1 && k <= cand.size()) {
+      return cand[k - 1];
+    }
+  } catch (const std::exception &) {
+  }
+  return cand.back();
+}
+
+std::optional<std::string> Translator::resolve(const std::string & word, const std::string & answer)
+{
+  if (isCancel(answer)) {
+    return std::nullopt;
+  }
+  std::set<std::string> objs;
+  for (const auto & [i, o] : mentions(answer).second) {
+    if (type_of_.at(o) != "robot") {
+      objs.insert(o);
+    }
+  }
+  if (objs.size() == 1) {
+    return *objs.begin();
+  }
+  std::string grammar = "root ::= ", listing;
+  for (const auto & [o, t] : ids_) {
+    if (t == "robot") {
+      continue;
+    }
+    grammar += "\"" + label_.at(o) + "\" | ";
+    const auto n = knownNames(o);
+    listing += "\n" + label_.at(o) + " - " + t + (n.empty() ? "" : " (" + join(n, ", ") + ")");
+  }
+  grammar += "\"unknown\"\n";
+  const std::string system =
+    "The operator explains what a word means. Answer with the object it refers to, "
+    "or unknown if none of them fits.\nObjects:" + listing;
+  const auto out = llm_({{"system", system}, {"user", "Word: " + word + "\nExplanation: " + answer}},
+                        grammar, 8);
+  auto it = back_.find(toLower(out.text));
+  if (it == back_.end()) {
+    return std::nullopt;
+  }
+  return it->second;
+}
+
+void Translator::learn(const std::string & word, const std::string & object)
+{
+  auto & lst = learned_[object];
+  if (std::find(lst.begin(), lst.end(), word) == lst.end()) {
+    lst.push_back(word);
+  }
+  if (synonyms_file_.empty()) {
+    return;
+  }
+  const std::filesystem::path path(synonyms_file_);
+  if (path.has_parent_path()) {
+    std::filesystem::create_directories(path.parent_path());
+  }
+  const auto tmp = synonyms_file_ + ".tmp";
+  {
+    std::ofstream out(tmp);
+    out << nlohmann::json(learned_).dump(1) << "\n";
+  }
+  std::filesystem::rename(tmp, path);
+}
+
+std::pair<std::string, Result> Conversation::handle(const std::string & text)
+{
+  if (pending_) {
+    const Result p = *pending_;
+    pending_.reset();
+    const auto obj = tr_.resolve(p.word, text);
+    if (!obj) {
+      Result r;
+      r.kind = "cancelled";
+      r.cmd = p.cmd;
+      return {tr_.message("cancel"), r};
+    }
+    tr_.learn(p.word, *obj);
+    auto learned = replaceAll(replaceAll(tr_.message("learned"), "{word}", p.word), "{name}",
+                              tr_.displayName(*obj));
+    auto [reply, res] = command(p.cmd);
+    res.learned[p.word] = *obj;
+    return {learned + (reply.empty() ? "" : " " + reply), res};
+  }
+  return command(text);
+}
+
+std::pair<std::string, Result> Conversation::command(const std::string & cmd)
+{
+  auto r = tr_.translate(cmd);
+  if (r.kind == "ask") {
+    pending_ = r;
+    return {r.question, r};
+  }
+  if (r.kind == "goal") {
+    return {tr_.message("ok"), r};
+  }
+  if (r.kind == "none") {
+    return {tr_.message("none"), r};
+  }
+  return {tr_.message("invalid"), r};
+}
+
+}  // namespace robot_planner::nl

@@ -70,6 +70,8 @@ def generate_launch_description():
         DeclareLaunchArgument('plansys2_use_sim_time', default_value='true'),
         DeclareLaunchArgument('plansys2_start_delay', default_value='2.0'),
         DeclareLaunchArgument('enable_plansys2', default_value='true'),
+        DeclareLaunchArgument('enable_nl_goal', default_value='false',
+                              description='operator phrases -> PDDL goals (needs an LLM backend, see nl_goal in config.yaml)'),
     ]
 
     # Единое приложение со всеми необходимыми нодами
@@ -199,6 +201,17 @@ def generate_launch_description():
             name='goal_gateway',
             output='screen',
             parameters=[config_file]
+        )
+    )
+
+    nodes.append(
+        Node(
+            package='robot_planner',
+            executable='nl_goal_node',
+            name='nl_goal',
+            output='screen',
+            parameters=[config_file],
+            condition=IfCondition(LaunchConfiguration('enable_nl_goal')),
         )
     )
 
