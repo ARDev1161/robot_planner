@@ -1,0 +1,101 @@
+{
+ "_comment": "nl_goal_node: object names the operator uses, ASCII labels for the model (optional, transliterated from names otherwise), map types to domain types, few-shot examples ($robot = the robot object). objects = fallback when pddl_aggregator is not running.",
+ "type_map": {
+  "room": "location",
+  "zone": "location"
+ },
+ "objects": {
+  "robot1": "robot",
+  "kitchen": "location",
+  "hall": "location",
+  "office": "location",
+  "lab": "location",
+  "charger": "location",
+  "ivan": "person",
+  "maria": "person"
+ },
+ "names": {
+  "robot1": [
+   "робот"
+  ],
+  "kitchen": [
+   "кухня"
+  ],
+  "hall": [
+   "холл"
+  ],
+  "office": [
+   "офис"
+  ],
+  "lab": [
+   "лаборатория"
+  ],
+  "charger": [
+   "зарядка"
+  ],
+  "ivan": [
+   "Иван"
+  ],
+  "maria": [
+   "Мария"
+  ]
+ },
+ "labels": {
+  "robot1": "robot",
+  "hall": "holl"
+ },
+ "examples": [
+  [
+   "Едь в офис",
+   "(and (at $robot office))"
+  ],
+  [
+   "Отправляйся в лабораторию",
+   "(and (at $robot lab))"
+  ],
+  [
+   "Вернись на зарядку",
+   "(and (at $robot charger))"
+  ],
+  [
+   "Расскажи анекдот",
+   "NONE"
+  ],
+  [
+   "Посети кухню и офис",
+   "(and (visited kitchen) (visited office))"
+  ],
+  [
+   "Осмотри лабораторию",
+   "(and (visited lab))"
+  ],
+  [
+   "Найди Ивана",
+   "(and (found $robot ivan))"
+  ],
+  [
+   "Разыщи Марию и Ивана",
+   "(and (found $robot maria) (found $robot ivan))"
+  ],
+  [
+   "Сопровождай Ивана",
+   "(and (following $robot ivan))"
+  ],
+  [
+   "Который час?",
+   "NONE"
+  ],
+  [
+   "Следуй за Марией",
+   "(and (following $robot maria))"
+  ],
+  [
+   "Наблюдай за обстановкой",
+   "(and (video_active $robot))"
+  ],
+  [
+   "Проверь кухню, потом езжай в офис",
+   "(and (visited kitchen) (at $robot office))"
+  ]
+ ]
+}
