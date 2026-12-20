@@ -37,6 +37,19 @@ struct Domain
 Domain parseDomain(const std::string & text);
 ObjectList parseProblemObjects(const std::string & text);
 
+// Ground facts of a problem's :init, e.g. {"at", "robot", "zone_3"} (atoms lower-cased).
+using Fact = std::vector<std::string>;
+std::vector<Fact> parseProblemInit(const std::string & text);
+
+// Objects and :init facts of a PDDL problem, or of bare "(:objects ...) (:init ...)"
+// sections without the define wrapper.
+struct ProblemPart
+{
+  ObjectList objects;
+  std::vector<Fact> facts;
+};
+ProblemPart parseProblemPart(const std::string & text);
+
 struct Grammar
 {
   std::string ebnf;

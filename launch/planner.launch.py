@@ -26,11 +26,17 @@ def _build_plansys2_include(context, *args, **kwargs):
     use_sim_time = LaunchConfiguration('plansys2_use_sim_time').perform(context)
     namespace = LaunchConfiguration('plansys2_namespace').perform(context)
 
+    # PlanSys2 opens the files from its own working directory: make them absolute.
+    share = get_package_share_directory('robot_planner')
+    if domain_file and not os.path.isabs(domain_file):
+        domain_file = os.path.join(share, domain_file)
     launch_args = {
         domain_arg: domain_file,
-        problem_arg: problem_file,
         'use_sim_time': use_sim_time,
     }
+    # The problem comes from pddl_aggregator (synced into the problem expert); a file is optional.
+    if problem_arg and problem_file:
+        launch_args[problem_arg] = problem_file
     if namespace:
         launch_args['namespace'] = namespace
 
@@ -53,7 +59,13 @@ def generate_launch_description():
     config_file = os.path.join(config_dir, 'config.yaml')
 
     nodes = [
-        DeclareLaunchArgument('map_pddl_topic', default_value='/pddl/map'),
+        DeclareLaunchArgument('map_pddl_topic', default_value='/pddl/map',
+                              description='map PDDL fragment (mapannotator), merged with the fragment_topics in config.yaml'),
+        DeclareLaunchArgument('zones_topic', default_value='/mapannotator/rc_agent_zones',
+                              description='zone polygons and centres (mapannotator JSON)'),
+        DeclareLaunchArgument('robot_name', default_value='robot',
+                              description='PDDL object of this robot (mapannotator names it "robot")'),
+        DeclareLaunchArgument('base_frame', default_value='base_link'),
         DeclareLaunchArgument('people_topic', default_value=''),
         DeclareLaunchArgument('objects_topic', default_value=''),
         DeclareLaunchArgument('robots_topic', default_value=''),
@@ -61,13 +73,15 @@ def generate_launch_description():
         DeclareLaunchArgument('pddl_domain_file', default_value='pddl/domain.pddl'),
         DeclareLaunchArgument('pddl_problem_output_file', default_value='/tmp/problem.pddl'),
         DeclareLaunchArgument('plansys2_launch_package', default_value='plansys2_bringup'),
-        DeclareLaunchArgument('plansys2_launch_file', default_value='plansys2_bringup_launch.py'),
+        DeclareLaunchArgument('plansys2_launch_file', default_value='plansys2_bringup_launch_monolithic.py'),
         DeclareLaunchArgument('plansys2_domain_file', default_value='pddl/domain.pddl'),
         DeclareLaunchArgument('plansys2_problem_file', default_value='/tmp/problem.pddl'),
-        DeclareLaunchArgument('plansys2_domain_arg', default_value='domain_file'),
-        DeclareLaunchArgument('plansys2_problem_arg', default_value='problem_file'),
+        DeclareLaunchArgument('plansys2_domain_arg', default_value='model_file',
+                              description='domain argument of the PlanSys2 launch file (humble: model_file)'),
+        DeclareLaunchArgument('plansys2_problem_arg', default_value='',
+                              description='problem argument of the PlanSys2 launch file, if it has one'),
         DeclareLaunchArgument('plansys2_namespace', default_value=''),
-        DeclareLaunchArgument('plansys2_use_sim_time', default_value='true'),
+        DeclareLaunchArgument('plansys2_use_sim_time', default_value='false'),
         DeclareLaunchArgument('plansys2_start_delay', default_value='2.0'),
         DeclareLaunchArgument('enable_plansys2', default_value='true'),
         DeclareLaunchArgument('enable_nl_goal', default_value='false',
@@ -103,6 +117,21 @@ def generate_launch_description():
         )
     )
 
+    # The robot's own facts (the zone it is in) for pddl_aggregator
+    nodes.append(
+        Node(
+            package='robot_planner',
+            executable='robot_state_node',
+            name='robot_state',
+            output='screen',
+            parameters=[config_file, {
+                'zones_topic': LaunchConfiguration('zones_topic'),
+                'robot_name': LaunchConfiguration('robot_name'),
+                'base_frame': LaunchConfiguration('base_frame'),
+            }]
+        )
+    )
+
     # Отдельные action-ноды для каждого действия, описанного в PDDL
     nodes.append(
         Node(
@@ -110,7 +139,7 @@ def generate_launch_description():
             executable='move_action_node',
             name='move_action_node',
             output='screen',
-            parameters=[config_file]
+            parameters=[config_file, {'zones_topic': LaunchConfiguration('zones_topic')}]
         )
     )
 
@@ -150,7 +179,7 @@ def generate_launch_description():
             executable='patrol_move_action_node',
             name='patrol_move_action_node',
             output='screen',
-            parameters=[config_file]
+            parameters=[config_file, {'zones_topic': LaunchConfiguration('zones_topic')}]
         )
     )
 

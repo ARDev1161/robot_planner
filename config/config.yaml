@@ -13,7 +13,12 @@ goal_gateway:
 
 pddl_aggregator:
   ros__parameters:
+    # PDDL fragments merged into the problem: the map (mapannotator) and the robot's own
+    # state (robot_state_node); add more sources here. map_pddl_topic is appended too.
+    fragment_topics: ["/pddl/robot_state"]
     map_pddl_topic: "/pddl/map"
+    # fragment type -> domain type; objects of types the domain lacks are dropped
+    type_map: ["zone:location", "room:location"]
     people_topic: ""
     objects_topic: ""
     robots_topic: ""
@@ -25,6 +30,28 @@ pddl_aggregator:
     people_predicate: "person_at"
     objects_predicate: ""
     robots_predicate: "at"
+    sync_problem_expert: true          # keep PlanSys2's problem expert in step
+
+robot_state:
+  ros__parameters:
+    robot_name: "robot"
+    map_frame: "map"
+    base_frame: "base_link"
+    zones_topic: "/mapannotator/rc_agent_zones"
+    zone_name_format: "zone_{id}"      # mapannotator with tracking.enabled
+    output_topic: "/pddl/robot_state"
+    max_zone_distance_m: 1.0
+    period_s: 1.0
+
+move_action_node:
+  ros__parameters:
+    zones_topic: "/mapannotator/rc_agent_zones"
+    zone_name_format: "zone_{id}"
+
+patrol_move_action_node:
+  ros__parameters:
+    zones_topic: "/mapannotator/rc_agent_zones"
+    zone_name_format: "zone_{id}"
 
 nl_goal:
   ros__parameters:

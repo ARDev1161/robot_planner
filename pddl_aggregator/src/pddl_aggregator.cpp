@@ -1,149 +1,68 @@
+// pddl_aggregator: builds the planning problem from PDDL fragments of several sources.
+//
+// Every topic in `fragment_topics` carries a PDDL problem or bare "(:objects ...) (:init ...)"
+// sections (std_msgs/String, published latched/transient_local): the map from mapannotator,
+// the robot's own state, people...
+// Object types are mapped onto domain types (`type_map`, e.g. "zone:location"); objects and
+// facts the domain does not accept are dropped (logged), goals in fragments are ignored.
+// The result is published on `problem_pddl_topic`, written to `problem_output_file`, served
+// by /pddl/get_problem and, with `sync_problem_expert`, kept in PlanSys2's problem expert:
+// the aggregator adds and removes only the instances and facts it added itself, so facts set
+// by executed actions (e.g. visited) are left alone.
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <std_srvs/srv/trigger.hpp>
 #include <nlohmann/json.hpp>
 #include <ament_index_cpp/get_package_share_directory.hpp>
+#include <plansys2_msgs/srv/affect_param.hpp>
+#include <plansys2_problem_expert/ProblemExpertClient.hpp>
 
 #include <algorithm>
 #include <fstream>
-#include <optional>
-#include <regex>
+#include <map>
+#include <memory>
+#include <set>
 #include <sstream>
 #include <string>
-#include <unordered_set>
 #include <vector>
 
-namespace robot_planner {
+#include "robot_planner/nl/text.hpp"
+#include "robot_planner/problem_merge.hpp"
+
+namespace robot_planner
+{
 
 using json = nlohmann::json;
 
-struct EntityInfo
+static std::string readFile(const std::string & path)
 {
-  std::string name;
-  std::string location;
-};
-
-struct PddlSections
-{
-  std::string problem_name;
-  std::string domain_name;
-  std::string objects_block;
-  std::string init_block;
-  std::string goal_block;
-};
-
-static std::string readFile(const std::string &path)
-{
-  if (path.empty()) {
-    return {};
-  }
   std::ifstream in(path);
-  if (!in) {
-    return {};
-  }
   std::ostringstream oss;
   oss << in.rdbuf();
   return oss.str();
 }
 
-static std::optional<std::string> matchPddlToken(const std::string &src, const std::string &pattern)
+// Legacy entity lists: [{"name": ..., "location": ...}] -> objects of `type` + (predicate name location).
+static Fragment entitiesFragment(const std::string & source, const std::string & payload,
+                                 const std::string & type, const std::string & predicate,
+                                 rclcpp::Logger logger)
 {
+  Fragment f{source, {}, {}};
   try {
-    std::regex re(pattern, std::regex::icase);
-    std::smatch m;
-    if (std::regex_search(src, m, re) && m.size() > 1) {
-      return m[1].str();
-    }
-  } catch (const std::exception &) {
-  }
-  return std::nullopt;
-}
-
-static std::string extractSection(const std::string &src, const std::string &keyword)
-{
-  const auto start = src.find(keyword);
-  if (start == std::string::npos) {
-    return {};
-  }
-  int depth = 0;
-  bool started = false;
-  for (size_t i = start; i < src.size(); ++i) {
-    const char c = src[i];
-    if (c == '(') {
-      depth++;
-      started = true;
-    } else if (c == ')') {
-      depth--;
-      if (started && depth == 0) {
-        return src.substr(start, i - start + 1);
-      }
-    }
-  }
-  return {};
-}
-
-static std::string insertBeforeClosingParen(const std::string &block, const std::string &addition)
-{
-  if (block.empty() || addition.empty()) {
-    return block;
-  }
-  const auto pos = block.rfind(')');
-  if (pos == std::string::npos) {
-    return block + "\n" + addition;
-  }
-  std::string out = block;
-  out.insert(pos, addition);
-  return out;
-}
-
-static std::vector<EntityInfo> parseEntitiesJson(const std::string &payload, rclcpp::Logger logger)
-{
-  std::vector<EntityInfo> out;
-  if (payload.empty()) {
-    return out;
-  }
-  try {
-    auto doc = json::parse(payload);
-    if (!doc.is_array()) {
-      RCLCPP_WARN(logger, "Expected JSON array for entities, got %s", doc.type_name());
-      return out;
-    }
-    for (const auto &entry : doc) {
-      if (!entry.is_object()) {
+    for (const auto & e : json::parse(payload)) {
+      if (!e.is_object() || !e.contains("name") || !e["name"].is_string()) {
         continue;
       }
-      const auto name_it = entry.find("name");
-      const auto loc_it = entry.find("location");
-      if (name_it == entry.end() || loc_it == entry.end()) {
-        continue;
-      }
-      if (!name_it->is_string() || !loc_it->is_string()) {
-        continue;
-      }
-      EntityInfo info;
-      info.name = name_it->get<std::string>();
-      info.location = loc_it->get<std::string>();
-      if (!info.name.empty() && !info.location.empty()) {
-        out.push_back(std::move(info));
+      const auto name = nl::toLower(e["name"].get<std::string>());
+      f.objects.emplace_back(name, type);
+      if (!predicate.empty() && e.contains("location") && e["location"].is_string()) {
+        f.facts.push_back({predicate, name, nl::toLower(e["location"].get<std::string>())});
       }
     }
-  } catch (const std::exception &e) {
-    RCLCPP_WARN(logger, "Failed to parse entities JSON: %s", e.what());
+  } catch (const std::exception & ex) {
+    RCLCPP_WARN(logger, "%s: bad entities JSON: %s", source.c_str(), ex.what());
   }
-  return out;
-}
-
-static PddlSections parseMapPddl(const std::string &map_pddl)
-{
-  PddlSections sections;
-  sections.problem_name = matchPddlToken(map_pddl, R"(\(define\s*\(problem\s+([^\s\)]+)\))")
-                             .value_or("");
-  sections.domain_name = matchPddlToken(map_pddl, R"(\(:domain\s+([^\s\)]+)\))")
-                             .value_or("");
-  sections.objects_block = extractSection(map_pddl, "(:objects");
-  sections.init_block = extractSection(map_pddl, "(:init");
-  sections.goal_block = extractSection(map_pddl, "(:goal");
-  return sections;
+  return f;
 }
 
 class PddlProblemAggregator : public rclcpp::Node
@@ -152,270 +71,224 @@ public:
   PddlProblemAggregator()
   : Node("pddl_aggregator")
   {
-    map_pddl_topic_ = declare_parameter<std::string>("map_pddl_topic", "/pddl/map");
-    people_topic_ = declare_parameter<std::string>("people_topic", "");
-    objects_topic_ = declare_parameter<std::string>("objects_topic", "");
-    robots_topic_ = declare_parameter<std::string>("robots_topic", "");
-    domain_file_ = declare_parameter<std::string>("domain_file", "");
+    domain_file_ = declare_parameter<std::string>("domain_file", "pddl/domain.pddl");
+    auto fragment_topics = declare_parameter<std::vector<std::string>>(
+      "fragment_topics", std::vector<std::string>{"/pddl/map", "/pddl/robot_state"});
+    // Kept for older configurations: an extra fragment topic.
+    const auto map_pddl_topic = declare_parameter<std::string>("map_pddl_topic", "");
+    if (!map_pddl_topic.empty() &&
+      std::find(fragment_topics.begin(), fragment_topics.end(), map_pddl_topic) == fragment_topics.end())
+    {
+      fragment_topics.push_back(map_pddl_topic);
+    }
+    type_map_ = parseTypeMap(declare_parameter<std::vector<std::string>>(
+        "type_map", std::vector<std::string>{"zone:location", "room:location"}));
     problem_output_file_ = declare_parameter<std::string>("problem_output_file", "/tmp/problem.pddl");
-    publish_topic_ = declare_parameter<std::string>("problem_pddl_topic", "/pddl/problem");
-    problem_name_override_ = declare_parameter<std::string>("problem_name", "");
-    domain_name_override_ = declare_parameter<std::string>("domain_name", "");
-    people_predicate_ = declare_parameter<std::string>("people_predicate", "person_at");
-    objects_predicate_ = declare_parameter<std::string>("objects_predicate", "");
-    robots_predicate_ = declare_parameter<std::string>("robots_predicate", "at");
+    const auto publish_topic = declare_parameter<std::string>("problem_pddl_topic", "/pddl/problem");
+    problem_name_ = declare_parameter<std::string>("problem_name", "");
+    domain_name_ = declare_parameter<std::string>("domain_name", "");
+    sync_ = declare_parameter<bool>("sync_problem_expert", true);
 
     if (!domain_file_.empty() && domain_file_.front() != '/') {
       try {
-        const auto share_dir = ament_index_cpp::get_package_share_directory("robot_planner");
-        domain_file_ = share_dir + "/" + domain_file_;
+        domain_file_ = ament_index_cpp::get_package_share_directory("robot_planner") + "/" + domain_file_;
       } catch (const std::exception &) {
       }
     }
-
-    map_pddl_sub_ = create_subscription<std_msgs::msg::String>(
-      map_pddl_topic_, 10, std::bind(&PddlProblemAggregator::mapPddlCallback, this, std::placeholders::_1));
-
-    if (!people_topic_.empty()) {
-      people_sub_ = create_subscription<std_msgs::msg::String>(
-        people_topic_, 10, std::bind(&PddlProblemAggregator::peopleCallback, this, std::placeholders::_1));
+    domain_text_ = readFile(domain_file_);
+    if (domain_text_.empty()) {
+      throw std::runtime_error("cannot read domain file " + domain_file_);
     }
-    if (!objects_topic_.empty()) {
-      objects_sub_ = create_subscription<std_msgs::msg::String>(
-        objects_topic_, 10, std::bind(&PddlProblemAggregator::objectsCallback, this, std::placeholders::_1));
+    domain_ = nl::parseDomain(domain_text_);
+    if (domain_name_.empty()) {
+      const auto pos = nl::toLower(domain_text_).find("(domain");
+      std::istringstream in(pos == std::string::npos ? std::string("domain") : domain_text_.substr(pos + 7));
+      in >> domain_name_;
+      while (!domain_name_.empty() && domain_name_.back() == ')') {
+        domain_name_.pop_back();
+      }
     }
-    if (!robots_topic_.empty()) {
-      robots_sub_ = create_subscription<std_msgs::msg::String>(
-        robots_topic_, 10, std::bind(&PddlProblemAggregator::robotsCallback, this, std::placeholders::_1));
-    }
-
-    if (!publish_topic_.empty()) {
-      problem_pub_ = create_publisher<std_msgs::msg::String>(publish_topic_, 10);
+    if (problem_name_.empty()) {
+      problem_name_ = "world";
     }
 
-    get_domain_srv_ = create_service<std_srvs::srv::Trigger>(
-      "get_domain_pddl", std::bind(&PddlProblemAggregator::handleGetDomain, this,
-                                   std::placeholders::_1, std::placeholders::_2));
-    get_problem_srv_ = create_service<std_srvs::srv::Trigger>(
-      "get_problem_pddl", std::bind(&PddlProblemAggregator::handleGetProblem, this,
-                                    std::placeholders::_1, std::placeholders::_2));
-    get_domain_alias_srv_ = create_service<std_srvs::srv::Trigger>(
-      "/pddl/get_domain", std::bind(&PddlProblemAggregator::handleGetDomain, this,
-                                    std::placeholders::_1, std::placeholders::_2));
-    get_problem_alias_srv_ = create_service<std_srvs::srv::Trigger>(
-      "/pddl/get_problem", std::bind(&PddlProblemAggregator::handleGetProblem, this,
-                                     std::placeholders::_1, std::placeholders::_2));
+    for (const auto & topic : fragment_topics) {
+      // Fragment sources publish latched (transient_local): a late aggregator still gets them.
+      subs_.push_back(create_subscription<std_msgs::msg::String>(
+          topic, rclcpp::QoS(1).reliable().transient_local(),
+          [this, topic](std_msgs::msg::String::ConstSharedPtr msg) {
+            fragments_[topic] = Fragment::fromPddl(topic, msg->data);
+            refresh();
+          }));
+    }
+    struct Legacy { const char * param; const char * type; const char * predicate_param; const char * predicate; };
+    for (const auto & l : {Legacy{"people_topic", "person", "people_predicate", "person_at"},
+        Legacy{"objects_topic", "object", "objects_predicate", ""},
+        Legacy{"robots_topic", "robot", "robots_predicate", "at"}})
+    {
+      const auto topic = declare_parameter<std::string>(l.param, "");
+      const auto predicate = declare_parameter<std::string>(l.predicate_param, l.predicate);
+      if (topic.empty()) {
+        continue;
+      }
+      const std::string type = l.type;
+      subs_.push_back(create_subscription<std_msgs::msg::String>(
+          topic, 10, [this, topic, type, predicate](std_msgs::msg::String::ConstSharedPtr msg) {
+            fragments_[topic] = entitiesFragment(topic, msg->data, type, predicate, get_logger());
+            refresh();
+          }));
+    }
+
+    if (!publish_topic.empty()) {
+      problem_pub_ = create_publisher<std_msgs::msg::String>(
+        publish_topic, rclcpp::QoS(1).reliable().transient_local());
+    }
+    for (const char * name : {"get_domain_pddl", "/pddl/get_domain"}) {
+      services_.push_back(create_service<std_srvs::srv::Trigger>(name,
+          [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>,
+          std::shared_ptr<std_srvs::srv::Trigger::Response> res) {
+            res->success = true;
+            res->message = domain_text_;
+          }));
+    }
+    for (const char * name : {"get_problem_pddl", "/pddl/get_problem"}) {
+      services_.push_back(create_service<std_srvs::srv::Trigger>(name,
+          [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>,
+          std::shared_ptr<std_srvs::srv::Trigger::Response> res) {
+            res->success = !merged_.pddl.empty();
+            res->message = res->success ? merged_.pddl : "Problem PDDL not available yet.";
+          }));
+    }
+    if (sync_) {
+      sync_timer_ = create_wall_timer(std::chrono::seconds(1), [this]() {syncProblemExpert();});
+    }
+    RCLCPP_INFO(get_logger(), "domain %s, %zu fragment topics", domain_name_.c_str(), fragment_topics.size());
   }
 
 private:
-  void mapPddlCallback(const std_msgs::msg::String::SharedPtr msg)
+  void refresh()
   {
-    map_pddl_ = msg->data;
-    refreshProblem();
-  }
-
-  void peopleCallback(const std_msgs::msg::String::SharedPtr msg)
-  {
-    people_ = parseEntitiesJson(msg->data, get_logger());
-    refreshProblem();
-  }
-
-  void objectsCallback(const std_msgs::msg::String::SharedPtr msg)
-  {
-    objects_ = parseEntitiesJson(msg->data, get_logger());
-    refreshProblem();
-  }
-
-  void robotsCallback(const std_msgs::msg::String::SharedPtr msg)
-  {
-    robots_ = parseEntitiesJson(msg->data, get_logger());
-    refreshProblem();
-  }
-
-  void handleGetDomain(const std::shared_ptr<std_srvs::srv::Trigger::Request> /*request*/,
-                       std::shared_ptr<std_srvs::srv::Trigger::Response> response)
-  {
-    const std::string domain_text = readFile(domain_file_);
-    if (domain_text.empty()) {
-      response->success = false;
-      response->message = "Domain file is empty or not found.";
+    std::vector<Fragment> parts;
+    for (const auto & [topic, f] : fragments_) {
+      parts.push_back(f);
+    }
+    auto merged = mergeFragments(domain_, parts, type_map_, domain_name_, problem_name_);
+    if (merged.pddl == merged_.pddl) {
       return;
     }
-    response->success = true;
-    response->message = domain_text;
-  }
-
-  void handleGetProblem(const std::shared_ptr<std_srvs::srv::Trigger::Request> /*request*/,
-                        std::shared_ptr<std_srvs::srv::Trigger::Response> response)
-  {
-    if (problem_pddl_.empty()) {
-      response->success = false;
-      response->message = "Problem PDDL not available yet.";
-      return;
-    }
-    response->success = true;
-    response->message = problem_pddl_;
-  }
-
-  std::string resolveDomainName(const PddlSections &sections) const
-  {
-    if (!domain_name_override_.empty()) {
-      return domain_name_override_;
-    }
-    if (!sections.domain_name.empty()) {
-      return sections.domain_name;
-    }
-    const std::string domain_text = readFile(domain_file_);
-    return matchPddlToken(domain_text, R"(\(define\s*\(domain\s+([^\s\)]+)\))")
-      .value_or("domain");
-  }
-
-  std::string resolveProblemName(const PddlSections &sections) const
-  {
-    if (!problem_name_override_.empty()) {
-      return problem_name_override_;
-    }
-    if (!sections.problem_name.empty()) {
-      return sections.problem_name;
-    }
-    return "generated_problem";
-  }
-
-  std::string buildObjectsBlock(const PddlSections &sections) const
-  {
-    std::string objects_block = sections.objects_block;
-    if (objects_block.empty()) {
-      objects_block = "  (:objects\n  )";
-    }
-    std::ostringstream additions;
-    std::unordered_set<std::string> emitted;
-
-    auto add_entity = [&](const std::string &name, const std::string &type) {
-      if (name.empty() || type.empty()) {
-        return;
+    std::set<std::string> dropped(merged.dropped.begin(), merged.dropped.end());
+    for (const auto & d : dropped) {
+      if (!reported_.count(d)) {
+        RCLCPP_INFO(get_logger(), "dropped %s", d.c_str());
       }
-      if (!emitted.insert(name).second) {
-        return;
-      }
-      additions << "    " << name << " - " << type << "\n";
-    };
-
-    for (const auto &person : people_) {
-      add_entity(person.name, "person");
     }
-    for (const auto &obj : objects_) {
-      add_entity(obj.name, "object");
-    }
-    for (const auto &robot : robots_) {
-      add_entity(robot.name, "robot");
-    }
-
-    return insertBeforeClosingParen(objects_block, additions.str());
-  }
-
-  std::string buildInitBlock(const PddlSections &sections) const
-  {
-    std::string init_block = sections.init_block;
-    if (init_block.empty()) {
-      init_block = "  (:init\n  )";
-    }
-    std::ostringstream additions;
-
-    auto add_predicate = [&](const std::string &predicate, const EntityInfo &info) {
-      if (predicate.empty() || info.name.empty() || info.location.empty()) {
-        return;
-      }
-      additions << "    (" << predicate << " " << info.name << " " << info.location << ")\n";
-    };
-
-    for (const auto &person : people_) {
-      add_predicate(people_predicate_, person);
-    }
-    for (const auto &obj : objects_) {
-      add_predicate(objects_predicate_, obj);
-    }
-    for (const auto &robot : robots_) {
-      add_predicate(robots_predicate_, robot);
-    }
-
-    return insertBeforeClosingParen(init_block, additions.str());
-  }
-
-  std::string buildGoalBlock(const PddlSections &sections) const
-  {
-    if (!sections.goal_block.empty()) {
-      return sections.goal_block;
-    }
-    return "  (:goal (and))";
-  }
-
-  void refreshProblem()
-  {
-    PddlSections sections = parseMapPddl(map_pddl_);
-    const std::string domain_name = resolveDomainName(sections);
-    const std::string problem_name = resolveProblemName(sections);
-
-    std::ostringstream pddl;
-    pddl << "(define (problem " << problem_name << ")\n"
-         << "  (:domain " << domain_name << ")\n"
-         << buildObjectsBlock(sections) << "\n"
-         << buildInitBlock(sections) << "\n"
-         << buildGoalBlock(sections) << "\n"
-         << ")\n";
-
-    problem_pddl_ = pddl.str();
-
+    reported_ = dropped;
+    merged_ = std::move(merged);
+    dirty_ = true;
     if (!problem_output_file_.empty()) {
-      std::ofstream out(problem_output_file_);
-      if (out) {
-        out << problem_pddl_;
-      }
+      std::ofstream(problem_output_file_) << merged_.pddl;
     }
-
     if (problem_pub_) {
       std_msgs::msg::String msg;
-      msg.data = problem_pddl_;
+      msg.data = merged_.pddl;
       problem_pub_->publish(msg);
+    }
+    RCLCPP_INFO(get_logger(), "problem: %zu objects, %zu facts", merged_.objects.size(), merged_.facts.size());
+  }
+
+  void syncProblemExpert()
+  {
+    if (!dirty_) {
+      return;
+    }
+    // ProblemExpertClient waits for its services forever; only use it when they are up.
+    if (!probe_) {
+      probe_ = create_client<plansys2_msgs::srv::AffectParam>("problem_expert/add_problem_instance");
+    }
+    if (!probe_->service_is_ready()) {
+      RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 30000, "waiting for the PlanSys2 problem expert");
+      return;
+    }
+    if (!problem_expert_) {
+      problem_expert_ = std::make_shared<plansys2::ProblemExpertClient>();
+    }
+    std::map<std::string, std::string> objects(merged_.objects.begin(), merged_.objects.end());
+    std::set<std::string> facts;
+    for (const auto & f : merged_.facts) {
+      facts.insert(factToString(f));
+    }
+    try {
+      bool ok = true;
+      for (const auto & [name, type] : objects) {
+        if (!added_objects_.count(name)) {
+          if (problem_expert_->addInstance(plansys2::Instance(name, type))) {
+            added_objects_[name] = type;
+          } else {
+            ok = false;
+          }
+        }
+      }
+      for (const auto & f : facts) {
+        if (!added_facts_.count(f)) {
+          const plansys2::Predicate p(f);
+          if (problem_expert_->addPredicate(p) || problem_expert_->existPredicate(p)) {
+            added_facts_.insert(f);
+          } else {
+            ok = false;
+          }
+        }
+      }
+      for (auto it = added_facts_.begin(); it != added_facts_.end(); ) {
+        if (!facts.count(*it)) {
+          problem_expert_->removePredicate(plansys2::Predicate(*it));  // may already be gone (action effect)
+          it = added_facts_.erase(it);
+        } else {
+          ++it;
+        }
+      }
+      for (auto it = added_objects_.begin(); it != added_objects_.end(); ) {
+        if (!objects.count(it->first)) {
+          problem_expert_->removeInstance(plansys2::Instance(it->first, it->second));
+          it = added_objects_.erase(it);
+        } else {
+          ++it;
+        }
+      }
+      dirty_ = !ok;  // retry what PlanSys2 did not take
+      if (!ok) {
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 10000,
+          "problem expert rejected some instances or facts; retrying");
+      }
+    } catch (const std::exception & e) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 10000, "problem expert not reachable: %s", e.what());
     }
   }
 
-  std::string map_pddl_topic_;
-  std::string people_topic_;
-  std::string objects_topic_;
-  std::string robots_topic_;
-  std::string domain_file_;
-  std::string problem_output_file_;
-  std::string publish_topic_;
-  std::string problem_name_override_;
-  std::string domain_name_override_;
-  std::string people_predicate_;
-  std::string objects_predicate_;
-  std::string robots_predicate_;
+  std::string domain_file_, domain_text_, domain_name_, problem_name_, problem_output_file_;
+  nl::Domain domain_;
+  std::map<std::string, std::string> type_map_;
+  std::map<std::string, Fragment> fragments_;
+  MergedProblem merged_;
+  std::set<std::string> reported_;
+  bool sync_ = true;
+  bool dirty_ = false;
+  std::shared_ptr<plansys2::ProblemExpertClient> problem_expert_;
+  rclcpp::Client<plansys2_msgs::srv::AffectParam>::SharedPtr probe_;
+  std::map<std::string, std::string> added_objects_;
+  std::set<std::string> added_facts_;
 
-  std::string map_pddl_;
-  std::string problem_pddl_;
-  std::vector<EntityInfo> people_;
-  std::vector<EntityInfo> objects_;
-  std::vector<EntityInfo> robots_;
-
-  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr map_pddl_sub_;
-  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr people_sub_;
-  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr objects_sub_;
-  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr robots_sub_;
+  std::vector<rclcpp::Subscription<std_msgs::msg::String>::SharedPtr> subs_;
+  std::vector<rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr> services_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr problem_pub_;
-  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr get_domain_srv_;
-  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr get_problem_srv_;
-  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr get_domain_alias_srv_;
-  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr get_problem_alias_srv_;
+  rclcpp::TimerBase::SharedPtr sync_timer_;
 };
 
 }  // namespace robot_planner
 
-int main(int argc, char **argv)
+int main(int argc, char ** argv)
 {
   rclcpp::init(argc, argv);
-  auto node = std::make_shared<robot_planner::PddlProblemAggregator>();
-  rclcpp::spin(node);
+  rclcpp::spin(std::make_shared<robot_planner::PddlProblemAggregator>());
   rclcpp::shutdown();
   return 0;
 }

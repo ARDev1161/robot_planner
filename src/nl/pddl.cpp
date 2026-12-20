@@ -269,6 +269,40 @@ Domain parseDomain(const std::string & text)
   return d;
 }
 
+std::vector<Fact> parseProblemInit(const std::string & text)
+{
+  std::vector<Fact> out;
+  const auto top = parse(stripComments(text));
+  if (top.empty() || !top[0].list) {
+    return out;
+  }
+  if (const auto * s = section(top[0], ":init")) {
+    for (std::size_t i = 1; i < s->items.size(); ++i) {
+      const auto & a = s->items[i];
+      if (!a.list || a.head().empty()) {
+        continue;  // numeric fluents "(= (f) 1)" have a list head; skipped as well
+      }
+      Fact f;
+      bool flat = true;
+      for (const auto & x : a.items) {
+        flat = flat && !x.list;
+        f.push_back(x.atom);
+      }
+      if (flat && f[0] != "=" && f[0] != "not") {
+        out.push_back(std::move(f));
+      }
+    }
+  }
+  return out;
+}
+
+ProblemPart parseProblemPart(const std::string & text)
+{
+  const bool wrapped = toLower(text).find("(define") != std::string::npos;
+  const std::string full = wrapped ? text : "(define (problem part) " + text + ")";
+  return {parseProblemObjects(full), parseProblemInit(full)};
+}
+
 ObjectList parseProblemObjects(const std::string & text)
 {
   ObjectList out;
