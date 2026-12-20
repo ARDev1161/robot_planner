@@ -19,6 +19,7 @@
   <depend>launch</depend>
   <depend>launch_ros</depend>
   <depend>yaml-cpp</depend>
+  <depend>nlohmann-json-dev</depend>
   <depend>behaviortree_cpp_v3</depend>
   <depend>plansys2_executor</depend>
   <depend>plansys2_msgs</depend>

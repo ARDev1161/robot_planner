@@ -13,6 +13,7 @@ find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(ament_index_cpp REQUIRED)
 find_package(yaml-cpp REQUIRED)
+find_package(nlohmann_json REQUIRED)
 find_package(behaviortree_cpp_v3 REQUIRED)
 find_package(plansys2_executor REQUIRED)
 find_package(plansys2_msgs REQUIRED)
@@ -41,6 +42,7 @@ ament_target_dependencies(robot_planner
   rclcpp_action
   nav2_msgs
 )
+target_link_libraries(robot_planner nlohmann_json::nlohmann_json)
 
 # Action nodes
 add_executable(ask_charge_action_node src/ask_charge_action_node.cpp)

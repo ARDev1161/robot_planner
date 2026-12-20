@@ -6,7 +6,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "std_msgs/msg/string.hpp"
 #include "plansys2_problem_expert/ProblemExpertClient.hpp"
-#include "plansys2_pddl_parser/Utils.hpp"
+#include "plansys2_pddl_parser/Utils.h"
 
 namespace robot_planner {
 
