@@ -23,6 +23,8 @@ find_package(lifecycle_msgs REQUIRED)
 find_package(plansys2_upf_plan_solver REQUIRED)
 find_package(plansys2_problem_expert REQUIRED)
 find_package(plansys2_pddl_parser REQUIRED)
+find_package(pluginlib REQUIRED)
+find_package(CURL REQUIRED)
 
 include_directories(include)
 
@@ -197,5 +199,47 @@ install(DIRECTORY config/
 install(DIRECTORY pddl/
   DESTINATION share/${PROJECT_NAME}/pddl
 )
+
+# Operator phrases -> PDDL goals (nl_goal_node). The LLM is a pluginlib plugin
+# (base robot_planner::nl::LlmBackend); llama.cpp server is built in, others live elsewhere.
+add_library(robot_planner_nl SHARED
+  src/nl/text.cpp
+  src/nl/pddl.cpp
+  src/nl/llm_types.cpp
+  src/nl/translator.cpp
+)
+target_include_directories(robot_planner_nl PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+)
+target_link_libraries(robot_planner_nl nlohmann_json::nlohmann_json)
+
+add_library(robot_planner_llama_cpp_backend SHARED src/nl/llama_cpp_server_backend.cpp)
+target_link_libraries(robot_planner_llama_cpp_backend robot_planner_nl nlohmann_json::nlohmann_json CURL::libcurl)
+ament_target_dependencies(robot_planner_llama_cpp_backend rclcpp pluginlib)
+pluginlib_export_plugin_description_file(robot_planner nl_backends.xml)
+
+add_executable(nl_goal_node src/nl/nl_goal_node.cpp)
+target_link_libraries(nl_goal_node robot_planner_nl)
+ament_target_dependencies(nl_goal_node rclcpp std_msgs std_srvs pluginlib ament_index_cpp)
+
+install(TARGETS robot_planner_nl robot_planner_llama_cpp_backend
+  EXPORT export_robot_planner_nl
+  ARCHIVE DESTINATION lib
+  LIBRARY DESTINATION lib
+  RUNTIME DESTINATION bin
+)
+install(TARGETS nl_goal_node DESTINATION lib/${PROJECT_NAME})
+ament_export_targets(export_robot_planner_nl HAS_LIBRARY_TARGET)
+ament_export_dependencies(rclcpp pluginlib nlohmann_json)
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_nl test/test_nl.cpp)
+  if(TARGET test_nl)  # not created when gtest is missing
+    target_compile_definitions(test_nl PRIVATE TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(test_nl robot_planner_nl)
+  endif()
+endif()
 
 ament_package()

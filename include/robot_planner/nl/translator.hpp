@@ -1,0 +1,126 @@
+// Operator phrase -> PDDL goal, asking back about words it cannot ground.
+//
+// The LLM only fills in a goal; everything it may write comes from the domain and the
+// current problem objects (buildGrammar). The code then checks that every object in the
+// goal is actually named in the phrase, by its names or by words the operator taught
+// earlier. If not, the robot asks what the unknown word means, maps the explanation to an
+// existing object and remembers the word.
+#pragma once
+
+#include <functional>
+#include <map>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "robot_planner/nl/llm_types.hpp"
+#include "robot_planner/nl/pddl.hpp"
+
+namespace robot_planner::nl
+{
+
+using GenerateFn = std::function<Generation(const std::vector<ChatMessage> &, const std::string & grammar,
+                                            int max_tokens)>;
+
+// Deployment data (see config/nl_objects.json).
+struct NlSpec
+{
+  ObjectList objects;                                       // fallback problem objects
+  std::map<std::string, std::string> labels;                // object -> ASCII label for the model
+  std::map<std::string, std::vector<std::string>> names;    // object -> words operators use
+  std::map<std::string, std::string> type_map;              // problem type -> domain type
+  std::vector<std::pair<std::string, std::string>> examples;  // (command, goal); $robot = robot object
+
+  static NlSpec fromJson(const nlohmann::json & j);
+};
+
+struct Result
+{
+  std::string kind;        // goal, none, ask, invalid, cancelled
+  std::string cmd;
+  std::string raw;         // model output
+  std::string goal;        // PDDL goal (kind goal) or NONE
+  std::string question;    // kind ask
+  std::string word;        // kind ask: the unknown word
+  std::string phrase;      // kind ask: word with its preposition
+  std::string guess;       // kind ask: what the model proposed
+  std::vector<std::string> notes;
+  std::vector<std::string> unsupported;
+  std::map<std::string, std::string> learned;   // word -> object, after an answer
+  double seconds = 0.0;
+
+  nlohmann::json toJson() const;
+};
+
+class Translator
+{
+public:
+  Translator(GenerateFn llm, const std::string & domain_text, const ObjectList & objects, NlSpec spec,
+             std::string synonyms_file = "", std::string language = "ru", int max_goal_atoms = 6);
+
+  // Current problem objects; rebuilds the grammar when they change.
+  void setObjects(const ObjectList & objects);
+
+  Result translate(const std::string & cmd);
+  // Object the operator's explanation of `word` points to; nullopt if unknown or cancelled.
+  std::optional<std::string> resolve(const std::string & word, const std::string & answer);
+  void learn(const std::string & word, const std::string & object);
+
+  std::string annotate(const std::string & text) const;
+  std::string systemPrompt() const;
+  std::string displayName(const std::string & object) const;
+  const std::string & grammar() const {return grammar_.ebnf;}
+  const std::string & label(const std::string & object) const {return label_.at(object);}
+  std::string message(const std::string & key) const;
+  const std::map<std::string, std::vector<std::string>> & learned() const {return learned_;}
+
+private:
+  std::pair<std::vector<std::string>, std::map<std::size_t, std::string>> mentions(
+    const std::string & text) const;
+  std::vector<std::string> allNames(const std::string & object) const;
+  std::vector<std::string> knownNames(const std::string & object) const;  // names + learned
+  std::string toModel(const std::string & goal) const;
+  std::string toIds(const std::string & goal) const;
+  std::size_t pickUnknown(const std::string & cmd, const std::vector<std::string> & ws,
+                          const std::vector<std::size_t> & cand);
+
+  GenerateFn llm_;
+  Domain domain_;
+  NlSpec spec_;
+  std::string synonyms_file_;
+  std::string language_;
+  int max_goal_atoms_;
+  std::map<std::string, std::vector<std::string>> learned_;
+
+  ObjectList ids_;                                 // current objects, domain types
+  std::map<std::string, std::string> type_of_;
+  std::map<std::string, std::string> label_;       // object -> label
+  std::map<std::string, std::string> back_;        // lower-cased label -> object
+  std::map<std::string, std::string> lab_objects_; // lower-cased label -> type
+  Grammar grammar_;
+  std::vector<std::pair<std::string, std::string>> shots_;
+  bool have_objects_ = false;
+};
+
+// One operator <-> robot exchange: a command, maybe a question, the answer.
+class Conversation
+{
+public:
+  explicit Conversation(Translator & translator) : tr_(translator) {}
+
+  // Robot reply (may be empty) and the result; result.kind == "goal" carries the goal.
+  std::pair<std::string, Result> handle(const std::string & text);
+  bool pending() const {return pending_.has_value();}
+  void cancelPending() {pending_.reset();}
+
+private:
+  std::pair<std::string, Result> command(const std::string & cmd);
+
+  Translator & tr_;
+  std::optional<Result> pending_;
+};
+
+}  // namespace robot_planner::nl

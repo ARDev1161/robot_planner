@@ -1,0 +1,178 @@
+// nl translator tests with a scripted fake LLM (no model needed).
+#include <gtest/gtest.h>
+
+#include <cstdio>
+#include <deque>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+
+#include "robot_planner/nl/llm_types.hpp"
+#include "robot_planner/nl/pddl.hpp"
+#include "robot_planner/nl/text.hpp"
+#include "robot_planner/nl/translator.hpp"
+
+using namespace robot_planner::nl;
+
+namespace
+{
+
+std::string readFile(const std::string & path)
+{
+  std::ifstream in(path);
+  std::stringstream ss;
+  ss << in.rdbuf();
+  return ss.str();
+}
+
+const std::string kDomain = readFile(std::string(TEST_SOURCE_DIR) + "/pddl/domain.pddl");
+
+NlSpec spec()
+{
+  return NlSpec::fromJson(nlohmann::json::parse(readFile(std::string(TEST_SOURCE_DIR) +
+         "/config/nl_objects.json")));
+}
+
+struct FakeLlm
+{
+  std::deque<std::string> outputs;
+  std::vector<std::string> grammars;
+  std::vector<std::vector<ChatMessage>> prompts;
+
+  GenerateFn fn()
+  {
+    return [this](const std::vector<ChatMessage> & m, const std::string & g, int) {
+             prompts.push_back(m);
+             grammars.push_back(g);
+             if (outputs.empty()) {
+               throw std::runtime_error("fake llm: no output left");
+             }
+             auto t = outputs.front();
+             outputs.pop_front();
+             return Generation{t, 0.01};
+           };
+  }
+};
+
+}  // namespace
+
+TEST(Text, WordsStemTranslit)
+{
+  EXPECT_EQ(words("Поедь на БАЗУ, потом!"), (std::vector<std::string>{"поедь", "на", "базу", "потом"}));
+  EXPECT_EQ(stem("базу"), stem("база"));
+  EXPECT_EQ(stem("Марией"), stem("Мария"));
+  EXPECT_EQ(stem("лабораторию"), stem("лаборатория"));
+  EXPECT_TRUE(stemsMatch(stem("зарядная"), stem("зарядка")));
+  EXPECT_FALSE(stemsMatch(stem("кухня"), stem("холл")));
+  EXPECT_EQ(translit("Мария"), "Mariya");
+  EXPECT_EQ(translit("зарядная станция"), "zaryadnaya_stantsiya");
+  EXPECT_EQ(charCount("кухня"), 5u);
+  EXPECT_TRUE(isCancel("Не знаю"));
+}
+
+TEST(Pddl, DomainGrammarValidate)
+{
+  const auto d = parseDomain(kDomain);
+  EXPECT_EQ(d.achievable, (std::set<std::string>{"at", "following", "found", "video_active", "visited"}));
+  ASSERT_TRUE(d.functional.count("at"));
+  EXPECT_EQ(d.functional.at("at"), (std::vector<std::size_t>{1}));
+  EXPECT_TRUE(d.isSubtype("person", "target"));
+  EXPECT_FALSE(d.isSubtype("location", "target"));
+  EXPECT_EQ(d.descriptions.at("visited"), "Предикат для отмечания посещённой локации");
+
+  const ObjectList objs = {{"r1", "robot"}, {"kitchen", "location"}, {"hall", "location"}, {"ivan", "person"}};
+  const auto g = buildGrammar(d, objs);
+  EXPECT_NE(g.ebnf.find("root ::= \"NONE\" | \"(and\" (\" \" atom){1,6} \")\""), std::string::npos);
+  EXPECT_NE(g.ebnf.find("t_target ::= \"ivan\""), std::string::npos);
+
+  const std::map<std::string, std::string> lower = {{"r1", "robot"}, {"kitchen", "location"},
+    {"hall", "location"}, {"ivan", "person"}};
+  auto v = validate("(and (visited hall) (at r1 hall) (at r1 kitchen))", d, lower, g.goalPredicates);
+  ASSERT_TRUE(v.goal);
+  EXPECT_EQ(*v.goal, "(and (visited hall) (at r1 kitchen))");
+  EXPECT_EQ(v.notes.size(), 1u);
+  EXPECT_FALSE(validate("(and (found r1 kitchen))", d, lower, g.goalPredicates).goal);
+  EXPECT_FALSE(validate("(at r1 kitchen)", d, lower, g.goalPredicates).goal);
+  EXPECT_EQ(*validate("NONE", d, lower, g.goalPredicates).goal, "NONE");
+
+  const auto p = parseProblemObjects("(define (problem p) (:domain d) (:objects a b - room r - robot) (:init))");
+  EXPECT_EQ(p, (ObjectList{{"a", "room"}, {"b", "room"}, {"r", "robot"}}));
+}
+
+TEST(Translator, AnnotateAndLabels)
+{
+  FakeLlm llm;
+  auto s = spec();
+  Translator tr(llm.fn(), kDomain, s.objects, s);
+  EXPECT_EQ(tr.label("maria"), "Mariya");
+  EXPECT_EQ(tr.label("hall"), "holl");
+  EXPECT_EQ(tr.annotate("Найди Марию и Ивана"), "Найди Марию [=Mariya] и Ивана [=Ivan]");
+  EXPECT_NE(tr.systemPrompt().find("zaryadka - location (зарядка)"), std::string::npos);
+}
+
+TEST(Translator, AskLearnAndReuse)
+{
+  const auto syn = std::filesystem::temp_directory_path() / "nl_test_synonyms.json";
+  std::filesystem::remove(syn);
+  FakeLlm llm;
+  auto s = spec();
+  Translator tr(llm.fn(), kDomain, s.objects, s, syn.string());
+  Conversation c(tr);
+
+  llm.outputs = {"(and (at robot kukhnya))"};
+  auto [q, r1] = c.handle("Поедь на базу");
+  EXPECT_EQ(r1.kind, "ask");
+  EXPECT_EQ(q, "Что значит «на базу»?");
+  EXPECT_TRUE(c.pending());
+  // the model saw the few-shot turns and the robot label
+  EXPECT_EQ(llm.prompts.back()[2].content, "(and (at robot ofis))");
+
+  llm.outputs = {"(and (at robot zaryadka))"};
+  auto [a, r2] = c.handle("это зарядная станция");  // resolved by words, one LLM call for the command
+  EXPECT_EQ(r2.kind, "goal");
+  EXPECT_EQ(r2.goal, "(and (at robot1 charger))");
+  EXPECT_EQ(a, "Понял: «базу» — это зарядка. Выполняю.");
+  EXPECT_EQ(tr.learned().at("charger"), (std::vector<std::string>{"базу"}));
+  EXPECT_TRUE(std::filesystem::exists(syn));
+
+  llm.outputs = {"(and (at robot zaryadka))"};
+  EXPECT_EQ(tr.annotate("Возвращайся на базу"), "Возвращайся на базу [=zaryadka]");
+  EXPECT_EQ(c.handle("Возвращайся на базу").second.kind, "goal");
+
+  // a new translator reads the learned words back
+  Translator tr2(llm.fn(), kDomain, s.objects, s, syn.string());
+  EXPECT_EQ(tr2.annotate("на базу"), "на базу [=zaryadka]");
+  std::filesystem::remove(syn);
+}
+
+TEST(Translator, NoneAskAndCancel)
+{
+  FakeLlm llm;
+  auto s = spec();
+  Translator tr(llm.fn(), kDomain, s.objects, s);
+  Conversation c(tr);
+  llm.outputs = {"NONE"};
+  EXPECT_EQ(c.handle("Съезди в переговорку").first, "Что значит «в переговорку»?");
+  EXPECT_EQ(c.handle("не знаю").second.kind, "cancelled");
+  llm.outputs = {"NONE"};
+  EXPECT_EQ(c.handle("Какая погода в Москве?").second.kind, "none");
+  llm.outputs = {"(and (visited holl) (visited laboratoriya) (at robot laboratoriya) (at robot zaryadka))"};
+  auto r = c.handle("Объезди холл и лабораторию, потом вернись на зарядку").second;
+  EXPECT_EQ(r.kind, "goal");
+  EXPECT_EQ(r.goal, "(and (visited hall) (visited lab) (at robot1 charger))");
+}
+
+TEST(Translator, ResolveByModelAndObjectsUpdate)
+{
+  FakeLlm llm;
+  auto s = spec();
+  Translator tr(llm.fn(), kDomain, s.objects, s);
+  llm.outputs = {"Ivan"};
+  EXPECT_EQ(tr.resolve("петю", "это наш программист"), std::optional<std::string>("ivan"));
+  EXPECT_NE(llm.grammars.back().find("\"unknown\""), std::string::npos);
+
+  tr.setObjects({{"robot1", "robot"}, {"room_1", "room"}, {"room_2", "room"}});  // room -> location
+  EXPECT_NE(tr.grammar().find("t_location ::= \"room_1\" | \"room_2\""), std::string::npos);
+  EXPECT_EQ(tr.grammar().find("p_found"), std::string::npos);  // no targets on this map
+}
