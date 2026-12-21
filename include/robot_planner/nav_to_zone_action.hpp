@@ -32,7 +32,8 @@ public:
     name_format_ = declare_parameter<std::string>("zone_name_format", "zone_{id}");
     server_timeout_s_ = declare_parameter<double>("nav2_server_timeout_s", 10.0);
     const auto zones_topic = declare_parameter<std::string>("zones_topic", "/mapannotator/rc_agent_zones");
-    nav2_client_ = rclcpp_action::create_client<NavigateToPose>(this, "navigate_to_pose");
+    const auto nav2_action = declare_parameter<std::string>("nav2_action", "navigate_to_pose");
+    nav2_client_ = rclcpp_action::create_client<NavigateToPose>(this, nav2_action);
     zones_sub_ = create_subscription<std_msgs::msg::String>(
       zones_topic, rclcpp::QoS(1).reliable().transient_local(),
       [this](std_msgs::msg::String::ConstSharedPtr msg) {

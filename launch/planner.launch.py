@@ -66,6 +66,8 @@ def generate_launch_description():
         DeclareLaunchArgument('robot_name', default_value='robot',
                               description='PDDL object of this robot (mapannotator names it "robot")'),
         DeclareLaunchArgument('base_frame', default_value='base_link'),
+        DeclareLaunchArgument('nav2_action', default_value='navigate_to_pose',
+                              description='Nav2 NavigateToPose action used by move / patrol_move'),
         DeclareLaunchArgument('people_topic', default_value=''),
         DeclareLaunchArgument('objects_topic', default_value=''),
         DeclareLaunchArgument('robots_topic', default_value=''),
@@ -139,7 +141,8 @@ def generate_launch_description():
             executable='move_action_node',
             name='move_action_node',
             output='screen',
-            parameters=[config_file, {'zones_topic': LaunchConfiguration('zones_topic')}]
+            parameters=[config_file, {'zones_topic': LaunchConfiguration('zones_topic'),
+                                     'nav2_action': LaunchConfiguration('nav2_action')}]
         )
     )
 
@@ -179,7 +182,8 @@ def generate_launch_description():
             executable='patrol_move_action_node',
             name='patrol_move_action_node',
             output='screen',
-            parameters=[config_file, {'zones_topic': LaunchConfiguration('zones_topic')}]
+            parameters=[config_file, {'zones_topic': LaunchConfiguration('zones_topic'),
+                                     'nav2_action': LaunchConfiguration('nav2_action')}]
         )
     )
 
