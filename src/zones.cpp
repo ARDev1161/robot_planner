@@ -26,6 +26,9 @@ std::vector<Zone> parseZonesJson(const std::string & json, const std::string & n
       zone.name.replace(pos, 4, std::to_string(zone.id));
     }
     zone.name = nl::toLower(zone.name);
+    if (z.contains("name") && z.at("name").is_string()) {
+      zone.label = z.at("name").get<std::string>();
+    }
     zone.cx = z.at("centroid").at("x").get<double>();
     zone.cy = z.at("centroid").at("y").get<double>();
     if (z.contains("chain_code")) {

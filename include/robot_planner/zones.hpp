@@ -13,6 +13,7 @@ struct Zone
 {
   int id = 0;
   std::string name;     // PDDL object name, e.g. "zone_4"
+  std::string label;    // human name set on the map (mapannotator "name"), may be empty
   double cx = 0.0;      // centre (map frame, metres) - a navigation target inside the zone
   double cy = 0.0;
   std::vector<std::pair<double, double>> polygon;

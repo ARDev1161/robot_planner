@@ -176,3 +176,22 @@ TEST(Translator, ResolveByModelAndObjectsUpdate)
   EXPECT_NE(tr.grammar().find("t_location ::= \"room_1\" | \"room_2\""), std::string::npos);
   EXPECT_EQ(tr.grammar().find("p_found"), std::string::npos);  // no targets on this map
 }
+
+TEST(Translator, ZoneNamesFromTheMap)
+{
+  FakeLlm llm;
+  auto s = spec();
+  const ObjectList objs = {{"robot1", "robot"}, {"zone_3", "zone"}, {"zone_4", "zone"}};
+  s.type_map["zone"] = "location";
+  Translator tr(llm.fn(), kDomain, objs, s);
+  EXPECT_EQ(tr.annotate("Поезжай в переговорку"), "Поезжай в переговорку");
+  tr.setExtraNames({{"zone_3", {"переговорка", "митинг-рум"}}});
+  tr.setObjects(objs);
+  EXPECT_EQ(tr.label("zone_3"), "peregovorka");
+  EXPECT_EQ(tr.annotate("Поезжай в переговорку"), "Поезжай в переговорку [=peregovorka]");
+  EXPECT_EQ(tr.displayName("zone_3"), "переговорка");
+  llm.outputs = {"(and (at robot peregovorka))"};
+  const auto r = tr.translate("Поезжай в переговорку");
+  EXPECT_EQ(r.kind, "goal");
+  EXPECT_EQ(r.goal, "(and (at robot1 zone_3))");
+}

@@ -158,10 +158,25 @@ void Translator::setObjects(const ObjectList & objects)
     auto m = spec_.type_map.find(lt);
     ids.emplace_back(toLower(o), m == spec_.type_map.end() ? lt : m->second);
   }
-  if (have_objects_ && ids == ids_) {
+  if (have_objects_ && ids == ids_ && !names_changed_) {
     return;
   }
   have_objects_ = true;
+  names_changed_ = false;
+  names_.clear();
+  for (const auto & [o, t] : ids) {
+    auto & n = names_[o];
+    if (auto it = extra_names_.find(o); it != extra_names_.end()) {
+      n = it->second;
+    }
+    if (auto it = spec_.names.find(o); it != spec_.names.end()) {
+      for (const auto & x : it->second) {
+        if (std::find(n.begin(), n.end(), x) == n.end()) {
+          n.push_back(x);
+        }
+      }
+    }
+  }
   ids_ = ids;
   type_of_.clear();
   label_.clear();
@@ -176,10 +191,8 @@ void Translator::setObjects(const ObjectList & objects)
     if (auto it = spec_.labels.find(o); it != spec_.labels.end()) {
       cand.push_back(it->second);
     }
-    if (auto it = spec_.names.find(o); it != spec_.names.end()) {
-      for (const auto & n : it->second) {
-        cand.push_back(translit(n));
-      }
+    for (const auto & n : names_[o]) {
+      cand.push_back(translit(n));
     }
     cand.push_back(o);
     std::string lab = o;
@@ -225,10 +238,22 @@ std::string Translator::toIds(const std::string & goal) const
            });
 }
 
+void Translator::setExtraNames(const std::map<std::string, std::vector<std::string>> & names)
+{
+  std::map<std::string, std::vector<std::string>> lower;
+  for (const auto & [o, n] : names) {
+    lower[toLower(o)] = n;
+  }
+  if (lower != extra_names_) {
+    extra_names_ = std::move(lower);
+    names_changed_ = true;
+  }
+}
+
 std::vector<std::string> Translator::knownNames(const std::string & o) const
 {
   std::vector<std::string> out;
-  if (auto it = spec_.names.find(o); it != spec_.names.end()) {
+  if (auto it = names_.find(o); it != names_.end()) {
     out = it->second;
   }
   if (auto it = learned_.find(o); it != learned_.end()) {
@@ -247,8 +272,8 @@ std::vector<std::string> Translator::allNames(const std::string & o) const
 
 std::string Translator::displayName(const std::string & o) const
 {
-  auto it = spec_.names.find(o);
-  return it != spec_.names.end() && !it->second.empty() ? it->second[0] : o;
+  auto it = names_.find(o);
+  return it != names_.end() && !it->second.empty() ? it->second[0] : o;
 }
 
 std::pair<std::vector<std::string>, std::map<std::size_t, std::string>> Translator::mentions(
