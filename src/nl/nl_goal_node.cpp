@@ -30,7 +30,9 @@
 #include <std_srvs/srv/trigger.hpp>
 
 #include "robot_planner/nl/llm_backend.hpp"
+#include "robot_planner/nl/text.hpp"
 #include "robot_planner/nl/translator.hpp"
+#include "robot_planner/zones.hpp"
 
 namespace robot_planner::nl
 {
@@ -92,6 +94,35 @@ public:
     }
     if (!problem_service.empty()) {
       problem_cli_ = create_client<std_srvs::srv::Trigger>(problem_service);
+    }
+    // Zone names set on the map ("name" in mapannotator's zone JSON, comma-separated
+    // for several) become names of the zone objects.
+    const auto zones_topic = declare_parameter<std::string>("zones_topic", "/mapannotator/rc_agent_zones");
+    zone_name_format_ = declare_parameter<std::string>("zone_name_format", "zone_{id}");
+    if (!zones_topic.empty()) {
+      zones_sub_ = create_subscription<std_msgs::msg::String>(
+        zones_topic, rclcpp::QoS(1).reliable().transient_local(),
+        [this](std_msgs::msg::String::ConstSharedPtr msg) {
+          std::map<std::string, std::vector<std::string>> names;
+          try {
+            for (const auto & z : parseZonesJson(msg->data, zone_name_format_)) {
+              std::string item;
+              std::stringstream ss(z.label);
+              while (std::getline(ss, item, ',')) {
+                const auto b = item.find_first_not_of(" \t");
+                const auto e = item.find_last_not_of(" \t");
+                if (b != std::string::npos) {
+                  names[z.name].push_back(item.substr(b, e - b + 1));
+                }
+              }
+            }
+          } catch (const std::exception & e) {
+            RCLCPP_WARN(get_logger(), "bad zones JSON: %s", e.what());
+            return;
+          }
+          std::lock_guard<std::mutex> lock(mutex_);
+          zone_names_ = std::move(names);
+        });
     }
     command_sub_ = create_subscription<std_msgs::msg::String>(
       declare_parameter<std::string>("command_topic", "/robot_planner/command"), 10,
@@ -212,6 +243,10 @@ private:
       conversation_->cancelPending();  // stale question: treat the line as a new command
     }
     if (!conversation_->pending()) {
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        translator_->setExtraNames(zone_names_);
+      }
       translator_->setObjects(currentObjects());
     }
     RCLCPP_INFO(get_logger(), "operator: %s", text.c_str());
@@ -252,7 +287,9 @@ private:
   std::chrono::steady_clock::time_point asked_at_;
 
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr reply_pub_, goal_pub_, status_pub_;
-  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr command_sub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr command_sub_, zones_sub_;
+  std::string zone_name_format_;
+  std::map<std::string, std::vector<std::string>> zone_names_;
   rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr domain_cli_, problem_cli_;
 
   std::mutex mutex_;

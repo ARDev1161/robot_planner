@@ -13,6 +13,7 @@ from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterFile
 from ament_index_python.packages import get_package_share_directory
 
 
@@ -86,6 +87,8 @@ def generate_launch_description():
         DeclareLaunchArgument('plansys2_use_sim_time', default_value='false'),
         DeclareLaunchArgument('plansys2_start_delay', default_value='2.0'),
         DeclareLaunchArgument('enable_plansys2', default_value='true'),
+        DeclareLaunchArgument('nl_goal_params_file', default_value=config_file,
+                              description='extra parameters for nl_goal (e.g. its LLM backend)'),
         DeclareLaunchArgument('enable_nl_goal', default_value='false',
                               description='operator phrases -> PDDL goals (needs an LLM backend, see nl_goal in config.yaml)'),
     ]
@@ -243,7 +246,8 @@ def generate_launch_description():
             executable='nl_goal_node',
             name='nl_goal',
             output='screen',
-            parameters=[config_file],
+            parameters=[config_file, {'zones_topic': LaunchConfiguration('zones_topic')},
+                        ParameterFile(LaunchConfiguration('nl_goal_params_file'), allow_substs=False)],
             condition=IfCondition(LaunchConfiguration('enable_nl_goal')),
         )
     )

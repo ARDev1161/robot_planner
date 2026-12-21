@@ -63,6 +63,9 @@ public:
 
   // Current problem objects; rebuilds the grammar when they change.
   void setObjects(const ObjectList & objects);
+  // Names known from elsewhere (e.g. zone names set on the map), used together with
+  // the configured names; takes effect at the next setObjects().
+  void setExtraNames(const std::map<std::string, std::vector<std::string>> & names);
 
   Result translate(const std::string & cmd);
   // Object the operator's explanation of `word` points to; nullopt if unknown or cancelled.
@@ -95,6 +98,9 @@ private:
   int max_goal_atoms_;
   std::map<std::string, std::vector<std::string>> learned_;
 
+  std::map<std::string, std::vector<std::string>> extra_names_;
+  std::map<std::string, std::vector<std::string>> names_;  // extra + configured, per object
+  bool names_changed_ = false;
   ObjectList ids_;                                 // current objects, domain types
   std::map<std::string, std::string> type_of_;
   std::map<std::string, std::string> label_;       // object -> label
