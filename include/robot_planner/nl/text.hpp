@@ -42,5 +42,9 @@ bool isCancel(const std::string & text);
 bool isQuestion(const std::string & text);
 // Text typed with the English keyboard layout read as Russian: "f rfrbt" -> "а какие".
 std::string fromQwerty(const std::string & text);
+// A command to act: a motion verb ("съезди", "отвези", "go", "bring"...) or any imperative
+// at the start ("сфотографируй", "включи", "осмотри"), except talking ones ("расскажи",
+// "объясни", "скажи", "покажи"), which ask for words, not for a trip.
+bool hasActionVerb(const std::string & text);
 
 }  // namespace robot_planner::nl

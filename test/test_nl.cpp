@@ -233,10 +233,11 @@ TEST(Talk, FactAnswers)
   f.task = "planned: move";
   f.task_active = true;
   EXPECT_EQ(*factAnswer("Чем занят?", f, "ru"), "Выполняю задачу (planned: move).");
-  EXPECT_EQ(*factAnswer("что ты знаешь", f, "ru"), "Об обстановке я пока ничего не знаю.");
+  EXPECT_EQ(*factAnswer("что ты знаешь", f, "ru"),
+    "Я знаю: на карте 2 зоны: кухня, холл; я в зоне «кухня». Людей и предметов на карте пока нет.");
   f.world = {"робот в зоне «кухня»", "зона «холл» уже посещена"};
   EXPECT_EQ(*factAnswer("Что тебе известно?", f, "ru"),
-    "Я знаю: робот в зоне «кухня»; зона «холл» уже посещена.");
+    "Я знаю: на карте 2 зоны: кухня, холл; я в зоне «кухня»; зона «холл» уже посещена.");
   f.mentioned = {{"Мария", {"Мария в зоне «холл»"}}, {"Иван", {}}};
   EXPECT_EQ(*factAnswer("Где Мария и Иван?", f, "ru"),
     "Мария в зоне «холл». Про «Иван» я ничего не знаю.");
@@ -406,4 +407,47 @@ TEST(Talk, CompoundSelfQuestion)
   EXPECT_EQ(c.handle("где ты находишься и какие зоны соседние").first, "facts");  // no "Что значит"
   llm.outputs = {"NONE"};
   EXPECT_EQ(c.handle("какие зоны соприкасаются с переговоркой?").first, "Что значит «с переговоркой»?");
+}
+
+TEST(Talk, StatementsKnowledgeRepeats)
+{
+  FakeLlm llm;
+  auto s = spec();
+  Translator tr(llm.fn(), kDomain, s.objects, s);
+  Conversation c(tr);
+  c.setOtherHandler([&](const std::string &, bool) {return std::string("talk");});
+  // A statement with "на <unknown>" is not a trip.
+  llm.outputs = {"NONE"};
+  EXPECT_EQ(c.handle("42 это ответ на главный вопрос жизни, вселенной и всего такого").first, "talk");
+  // A command still asks.
+  llm.outputs = {"NONE"};
+  EXPECT_EQ(c.handle("Съезди в переговорку").first, "Что значит «в переговорку»?");
+  // A long reply to the question is a new message, nothing is learned.
+  llm.outputs = {"NONE"};
+  EXPECT_EQ(c.handle("В книге Дугласа Адамса ответ на главный вопрос жизни был получен компьютером").first,
+            "talk");
+  EXPECT_FALSE(c.pending());
+  EXPECT_TRUE(tr.learned().empty());
+
+  EXPECT_TRUE(hasActionVerb("Сфотографируй стол в переговорке"));
+  EXPECT_TRUE(hasActionVerb("ну включи свет на складе"));
+  EXPECT_TRUE(hasActionVerb("Съезди в переговорку"));
+  EXPECT_TRUE(hasActionVerb("go to the kitchen"));
+  EXPECT_FALSE(hasActionVerb("Расскажи о жизни на Марсе"));
+  EXPECT_FALSE(hasActionVerb("42 это ответ на главный вопрос"));
+  EXPECT_FALSE(hasActionVerb("привет, как дела на работе"));
+  EXPECT_FALSE(hasActionVerb("мои ключи на столе"));
+  EXPECT_EQ(cleanReply("42 — это число. Но 42 — это число. 42 — это число."), "42 — это число. Но 42 — это число.");
+  EXPECT_EQ(cleanReply("Да. да. Нет."), "Да. Нет.");
+
+  RobotFacts f;
+  f.places = {"other", "corridor", "wc"};
+  f.place = "other";
+  f.links = {"corridor — other", "corridor — wc"};
+  f.world = {"робот в зоне «other»"};
+  EXPECT_EQ(*factAnswer("а что ты знаешь о мире из pddl?", f, "ru"),
+    "Я знаю: на карте 3 зоны: other, corridor, wc; я в зоне «other»; проходы: corridor — other, "
+    "corridor — wc.");
+  f.places = {"a", "b", "c", "d", "e", "f", "g"};
+  EXPECT_NE(factAnswer("что ты знаешь", f, "ru")->find("на карте 7 зон:"), std::string::npos);
 }
