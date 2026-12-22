@@ -123,6 +123,22 @@ std::string knowledgeText(const RobotFacts & f, bool r)
   return s;
 }
 
+std::string neighborsText(const RobotFacts & f, bool r)
+{
+  if (f.neighbors.empty()) {
+    return r ? "Не знаю, какое это место." : "I don't know that place.";
+  }
+  std::vector<std::string> parts;
+  for (const auto & [name, next] : f.neighbors) {
+    if (next.empty()) {
+      parts.push_back((r ? "Не знаю соседей «" : "I don't know what is next to \"") + name + (r ? "»." : "\"."));
+    } else {
+      parts.push_back((r ? "Рядом с «" : "Next to \"") + name + (r ? "»: " : "\": ") + join(next, ", ") + ".");
+    }
+  }
+  return join(parts, " ");
+}
+
 std::string aboutText(const RobotFacts & f, bool r)
 {
   std::vector<std::string> parts;
@@ -211,6 +227,12 @@ std::optional<std::string> factAnswer(const std::string & text, const RobotFacts
 {
   const bool r = ru(language);
   const auto ws = words(text);
+  // "какие соседние с туалетами зоны?", "что рядом с кухней": map connectivity.
+  if (!facts.mentioned.empty() &&
+    anyPrefix(ws, {"сосед", "рядом", "граничит", "примыка", "смежн", "near", "next", "adjacent", "neighbo"}))
+  {
+    return neighborsText(facts, r);
+  }
   if (anyPrefix(ws, {"заряд", "батаре", "аккум", "battery", "charge"})) {
     return batteryText(facts, r);
   }

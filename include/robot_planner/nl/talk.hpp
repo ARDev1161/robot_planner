@@ -30,6 +30,8 @@ struct RobotFacts
   std::vector<std::string> world;           // known facts of the planning problem, as phrases
   // Objects the phrase names (not the robot): name and the facts about it, as phrases.
   std::vector<std::pair<std::string, std::vector<std::string>>> mentioned;
+  // Places among `mentioned` and the names of the places next to them (map connectivity).
+  std::vector<std::pair<std::string, std::vector<std::string>>> neighbors;
 };
 
 // A problem fact as a phrase: (person_at maria zone_3) -> "Мария в зоне «кухня»".

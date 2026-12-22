@@ -246,7 +246,8 @@ def generate_launch_description():
             executable='nl_goal_node',
             name='nl_goal',
             output='screen',
-            parameters=[config_file, {'zones_topic': LaunchConfiguration('zones_topic')},
+            parameters=[config_file, {'zones_topic': LaunchConfiguration('zones_topic'),
+                                      'map_pddl_topic': LaunchConfiguration('map_pddl_topic')},
                         ParameterFile(LaunchConfiguration('nl_goal_params_file'), allow_substs=False)],
             condition=IfCondition(LaunchConfiguration('enable_nl_goal')),
         )

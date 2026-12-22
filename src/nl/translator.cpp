@@ -444,15 +444,27 @@ Result Translator::translate(const std::string & cmd)
     if (!moving.empty() && !isQuestion(cmd)) {
       return ask(moving, "NONE");
     }
-    // "знаешь где туалеты?": the place asked about is unknown -> ask what it is.
-    const auto where = std::find_if(ws.begin(), ws.end(), [](const std::string & w) {
-        return w == "где" || w == "where";
+    // "знаешь где туалеты?", "что рядом с туалетами?": the place asked about is unknown ->
+    // ask what it is.
+    auto starts = [](const std::string & w, std::initializer_list<const char *> ps) {
+        for (const char * p : ps) {
+          if (w.rfind(p, 0) == 0) {
+            return true;
+          }
+        }
+        return false;
+      };
+    const auto where = std::find_if(ws.begin(), ws.end(), [&](const std::string & w) {
+        return w == "где" || w == "where" ||
+               starts(w, {"сосед", "рядом", "граничит", "примыка", "смежн", "near", "adjacent", "neighbo"});
       });
     if (where != ws.end() && found.empty()) {
       const auto at = static_cast<std::size_t>(where - ws.begin());
       std::vector<std::size_t> after;
       for (auto i : cand) {
-        if (i > at && ws[i] != "ты" && ws[i] != "вы" && ws[i] != "you" && ws[i] != "находишься") {
+        if (i > at && ws[i] != "ты" && ws[i] != "вы" && ws[i] != "you" && ws[i] != "находишься" &&
+          !starts(ws[i], {"зон", "мест", "комнат", "помещен", "zone", "place", "room"}))
+        {
           after.push_back(i);
         }
       }
