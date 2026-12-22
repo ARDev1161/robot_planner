@@ -19,6 +19,9 @@ namespace robot_planner::nl
 
 struct RobotFacts
 {
+  std::string name;                         // how the robot calls itself ("BeerBot"); may be empty
+  std::string time;                         // "18:52", local time of the robot
+  std::string date;                         // "22 декабря 2026 года, вторник"
   bool battery_configured = false;          // a battery topic is set
   std::optional<double> battery_percent;    // 0..100, when a fresh reading exists
   std::optional<bool> charging;
@@ -50,12 +53,18 @@ std::vector<std::string> describeActions(const std::vector<std::string> & action
 std::optional<std::string> factAnswer(const std::string & text, const RobotFacts & facts,
                                       const std::string & language);
 
-// Chat for a short free reply (generated without a grammar).
+// Chat for a short free reply (generated without a grammar); `history` = earlier
+// (operator, robot) exchanges, oldest first, so "ещё" or "а почему?" make sense.
 std::vector<ChatMessage> talkPrompt(const std::string & text, const RobotFacts & facts,
-                                    const std::string & language);
+                                    const std::string & language,
+                                    const std::vector<std::pair<std::string, std::string>> & history = {});
 
-// Model output -> reply: no <think> block, no role tags, at most two sentences and
+// Model output -> reply: no <think> block, no role tags, at most max_sentences sentences and
 // max_bytes (cut at a UTF-8 character boundary).
-std::string cleanReply(const std::string & raw, std::size_t max_bytes = 400);
+std::string cleanReply(const std::string & raw, std::size_t max_bytes = 700, int max_sentences = 4);
+
+// Local date and time as phrases (RobotFacts::date / time); utc_offset_min < -24*60 = system zone.
+std::pair<std::string, std::string> dateTimeText(long long unix_seconds, int utc_offset_min,
+                                                 const std::string & language);
 
 }  // namespace robot_planner::nl

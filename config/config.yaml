@@ -74,7 +74,11 @@ nl_goal:
     # places and the planning problem are answered from facts; anything else gets a short
     # free reply from the LLM (free_talk: false = the fixed "not a task" message).
     free_talk: true
-    talk_max_tokens: 96
+    talk_max_tokens: 160
+    talk_history: 4                    # earlier exchanges given to the model ("ещё", "а почему?")
+    talk_history_timeout: 600.0        # seconds of silence that start a new conversation
+    robot_name: ""                     # how the robot calls itself in small talk
+    utc_offset_minutes: -10000         # clock answers; < -1440 = system time zone
     battery_topic: ""                  # sensor_msgs/BatteryState; empty = no battery
     battery_timeout: 30.0              # older readings count as unknown
     goal_status_topic: "/robot_planner/goal_status"
