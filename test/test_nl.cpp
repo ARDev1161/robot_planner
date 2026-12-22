@@ -255,6 +255,10 @@ TEST(Talk, RenderFactAndCleanReply)
   EXPECT_EQ(cleanReply("<think>\n\n</think>\n\nПривет! Я робот. Чем помочь? Ещё."), "Привет! Я робот.");
   EXPECT_EQ(cleanReply("Здравствуйте<|im_end|>мусор"), "Здравствуйте");
   EXPECT_EQ(cleanReply("абвгд", 5), "аб…");
+  EXPECT_TRUE(isQuestion("сколько заряда в батарее"));
+  EXPECT_TRUE(isQuestion("ну на роботе сколько заряда"));
+  EXPECT_TRUE(isQuestion("а где ты"));
+  EXPECT_FALSE(isQuestion("Съезди в переговорку"));
 }
 
 TEST(Talk, ConversationOtherHandler)
@@ -264,7 +268,13 @@ TEST(Talk, ConversationOtherHandler)
   Translator tr(llm.fn(), kDomain, s.objects, s);
   Conversation c(tr);
   std::vector<std::string> asked;
-  c.setOtherHandler([&](const std::string & t) {asked.push_back(t); return t == "привет" ? "Привет!" : "";});
+  c.setOtherHandler([&](const std::string & t, bool facts_only) {
+      asked.push_back(t);
+      if (t.find("заряд") != std::string::npos) {
+        return std::string("Заряд 50%.");
+      }
+      return std::string(t == "привет" && !facts_only ? "Привет!" : "");
+    });
   llm.outputs = {"NONE"};
   auto [reply, r] = c.handle("привет");
   EXPECT_EQ(reply, "Привет!");
@@ -274,6 +284,18 @@ TEST(Talk, ConversationOtherHandler)
   llm.outputs = {"(and (at robot kukhnya))"};
   EXPECT_EQ(c.handle("Поезжай на кухню").second.kind, "goal");
   EXPECT_EQ(asked.size(), 2u);
+  // A question with "в <unknown>" is not a trip: no "Что значит «в батарее»?".
+  llm.outputs = {"NONE"};
+  EXPECT_EQ(c.handle("сколько заряда в батарее").first, "Заряд 50%.");
+  // A question instead of an explanation: answered, the pending command dropped.
+  llm.outputs = {"NONE"};
+  EXPECT_EQ(c.handle("Съезди в переговорку").first, "Что значит «в переговорку»?");
+  llm.outputs = {"NONE"};
+  auto [rep2, r2] = c.handle("ну на роботе сколько заряда");
+  EXPECT_EQ(rep2, "Заряд 50%.");
+  EXPECT_EQ(r2.kind, "none");
+  EXPECT_FALSE(c.pending());
+  EXPECT_TRUE(tr.learned().empty());  // "переговорка" was not learned as the charger
   EXPECT_EQ(tr.mentionedObjects("Где Мария?"), std::vector<std::string>{"maria"});
   EXPECT_EQ(tr.typeOf("maria"), "person");
 }

@@ -441,7 +441,7 @@ Result Translator::translate(const std::string & cmd)
         moving.push_back(i);
       }
     }
-    if (!moving.empty() && cmd.find('?') == std::string::npos) {
+    if (!moving.empty() && !isQuestion(cmd)) {
       return ask(moving, "NONE");
     }
     res.kind = "none";
@@ -558,11 +558,23 @@ std::pair<std::string, Result> Conversation::handle(const std::string & text)
   if (pending_) {
     const Result p = *pending_;
     pending_.reset();
+    // A question instead of an explanation ("а сколько заряда?"): drop the pending
+    // command and handle the question, so its words are never learned as a synonym.
+    if (isQuestion(text) && !isCancel(text)) {
+      return command(text);
+    }
     const auto obj = tr_.resolve(p.word, text);
     if (!obj) {
       Result r;
       r.kind = "cancelled";
       r.cmd = p.cmd;
+      // Not an explanation, maybe a fact question without a question word: answer it.
+      if (other_ && !isCancel(text)) {
+        auto answer = other_(text, true);
+        if (!answer.empty()) {
+          return {answer, r};
+        }
+      }
       return {tr_.message("cancel"), r};
     }
     tr_.learn(p.word, *obj);
@@ -587,7 +599,7 @@ std::pair<std::string, Result> Conversation::command(const std::string & cmd)
   }
   if (r.kind == "none") {
     if (other_) {
-      auto reply = other_(cmd);
+      auto reply = other_(cmd, false);
       if (!reply.empty()) {
         return {reply, r};
       }

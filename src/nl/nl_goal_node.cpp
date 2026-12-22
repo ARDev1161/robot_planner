@@ -232,7 +232,9 @@ private:
       },
       *domain, currentObjects(), spec_, synonyms_file_, language_);
     conversation_ = std::make_unique<Conversation>(*translator_);
-    conversation_->setOtherHandler([this](const std::string & text) {return otherReply(text);});
+    conversation_->setOtherHandler([this](const std::string & text, bool facts_only) {
+        return otherReply(text, facts_only);
+      });
   }
 
   void run()
@@ -365,13 +367,13 @@ private:
     return f;
   }
 
-  std::string otherReply(const std::string & text)
+  std::string otherReply(const std::string & text, bool facts_only)
   {
     const auto f = facts(text);
     if (auto answer = factAnswer(text, f, language_)) {
       return *answer;
     }
-    if (!free_talk_) {
+    if (!free_talk_ || facts_only) {
       return {};
     }
     try {
