@@ -41,7 +41,8 @@ struct NlSpec
 
 struct Result
 {
-  std::string kind;        // goal, none, ask, invalid, cancelled
+  std::string kind;        // goal, none, ask, invalid, cancelled, learned, preview
+  bool preview = false;    // "покажи pddl ...": show the goal, never execute it
   std::string cmd;
   std::string raw;         // model output
   std::string goal;        // PDDL goal (kind goal) or NONE
@@ -139,7 +140,7 @@ public:
   void cancelPending() {pending_.reset();}
 
 private:
-  std::pair<std::string, Result> command(const std::string & cmd);
+  std::pair<std::string, Result> command(const std::string & cmd, bool preview = false);
   // "wc это туалеты", "туалет — это wc": learn the unknown word for the named object.
   std::optional<std::pair<std::string, Result>> teach(const std::string & text);
 

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 
 #include "robot_planner/nl/text.hpp"
 
@@ -227,6 +228,21 @@ std::optional<std::string> factAnswer(const std::string & text, const RobotFacts
 {
   const bool r = ru(language);
   const auto ws = words(text);
+  std::size_t content_words = 0;
+  for (const auto & w : ws) {
+    content_words += !isStopWord(w) && w != "ну" && w != "а" && w != "ты" && w != "у" && w != "тебя";
+  }
+  // Clock: "сколько время?", "который час", "какое сегодня число?", "дата какая".
+  if (!facts.time.empty() && (anyPrefix(ws, {"врем", "час"}) || has(ws, "time")) &&
+    (has(ws, "сколько") || has(ws, "который") || has(ws, "какое") || has(ws, "what") || content_words <= 2))
+  {
+    return (r ? "Сейчас " : "It is ") + facts.time + ".";
+  }
+  if (!facts.date.empty() && (anyPrefix(ws, {"числ", "дата", "дату", "date"}) ||
+    (has(ws, "сегодня") && anyPrefix(ws, {"день", "какой", "какое"})) || (has(ws, "today") && has(ws, "what"))))
+  {
+    return (r ? "Сегодня " : "Today is ") + facts.date + ".";
+  }
   // "какие соседние с туалетами зоны?", "что рядом с кухней": map connectivity.
   if (!facts.mentioned.empty() &&
     anyPrefix(ws, {"сосед", "рядом", "граничит", "примыка", "смежн", "near", "next", "adjacent", "neighbo"}))
@@ -265,7 +281,8 @@ std::optional<std::string> factAnswer(const std::string & text, const RobotFacts
     return placesText(facts, r);
   }
   // "какая задача сейчас" -> current task; "какие задачи ты выполняешь", "задача" -> abilities.
-  if (anyPrefix(ws, {"задач", "task"})) {
+  // Only short questions: "покажи pddl задачи поиска кружки" is about something else.
+  if (anyPrefix(ws, {"задач", "task"}) && content_words <= 3) {
     return has(ws, "сейчас") || has(ws, "now") || anyPrefix(ws, {"текущ", "current"}) ?
            taskText(facts, r) : abilitiesText(facts, r);
   }
@@ -283,31 +300,38 @@ std::optional<std::string> factAnswer(const std::string & text, const RobotFacts
 }
 
 std::vector<ChatMessage> talkPrompt(const std::string & text, const RobotFacts & facts,
-                                    const std::string & language)
+                                    const std::string & language,
+                                    const std::vector<std::pair<std::string, std::string>> & history)
 {
   const bool r = ru(language);
+  const std::string name = facts.name.empty() ? (r ? "робот" : "a robot") : facts.name;
   std::string sys = r ?
-    "Ты — мобильный робот, с тобой по чату говорит оператор. Отвечай по-русски, коротко: одно-два "
-    "простых предложения, без списков и без эмодзи. Не выдумывай фактов о себе и не обещай того, "
-    "чего не умеешь. Если оператор хочет, чтобы ты что-то сделал, а ты этого не умеешь, так и скажи. "
-    "Факты о тебе:\n" :
-    "You are a mobile robot chatting with your operator. Reply in English, briefly: one or two simple "
-    "sentences, no lists, no emoji. Don't make up facts about yourself or promise what you can't do. "
-    "If the operator asks for something you can't do, say so. Facts about you:\n";
+    "Ты — " + name + ", мобильный робот, дружелюбный собеседник с чувством юмора. Оператор пишет "
+    "тебе в чат. Отвечай по-русски, живо и по-человечески, обычно в 1-3 предложениях. Можешь "
+    "шутить, рассказывать анекдоты и болтать на любые темы. Если чего-то не знаешь, честно скажи. "
+    "Не выдумывай фактов о себе: про себя опирайся только на справку ниже и говори о ней, только "
+    "если спрашивают про тебя. Задания на поездки ты получаешь отдельными командами, здесь не "
+    "обещай их выполнить.\n" :
+    "You are " + name + ", a mobile robot and a friendly, witty conversation partner. The operator "
+    "chats with you. Reply in English, naturally, usually in 1-3 sentences. You may joke, tell "
+    "jokes and chat about anything. If you don't know something, say so. Don't make up facts about "
+    "yourself: use only the notes below, and only when asked about yourself. Trips are separate "
+    "commands, don't promise them here.\n";
+  sys += r ? "Справка о тебе:\n" : "Notes about you:\n";
   sys += "- " + abilitiesText(facts, r) + "\n";
-  sys += "- " + placeText(facts, r) + "\n";
-  sys += "- " + batteryText(facts, r) + "\n";
-  sys += "- " + taskText(facts, r) + "\n";
-  if (!facts.world.empty()) {
-    sys += (r ? "Что ты знаешь об обстановке:\n" : "What you know about the surroundings:\n");
-    for (std::size_t i = 0; i < facts.world.size() && i < 30; ++i) {
-      sys += "- " + facts.world[i] + "\n";
-    }
+  if (!facts.date.empty()) {
+    sys += (r ? "- Сегодня " : "- Today is ") + facts.date + (r ? ", время " : ", time ") + facts.time + ".\n";
   }
-  return {{"system", sys}, {"user", text}};
+  std::vector<ChatMessage> m{{"system", sys}};
+  for (const auto & [q, a] : history) {
+    m.push_back({"user", q});
+    m.push_back({"assistant", a});
+  }
+  m.push_back({"user", text});
+  return m;
 }
 
-std::string cleanReply(const std::string & raw, std::size_t max_bytes)
+std::string cleanReply(const std::string & raw, std::size_t max_bytes, int max_sentences)
 {
   std::string s = raw;
   if (auto e = s.find("</think>"); e != std::string::npos) {
@@ -325,11 +349,11 @@ std::string cleanReply(const std::string & raw, std::size_t max_bytes)
       c = ' ';
     }
   }
-  // At most two sentences.
+  // At most max_sentences sentences.
   int sentences = 0;
   for (std::size_t i = 0; i < s.size(); ++i) {
     if ((s[i] == '.' || s[i] == '!' || s[i] == '?') && (i + 1 == s.size() || s[i + 1] == ' ') &&
-      ++sentences == 2)
+      ++sentences == max_sentences)
     {
       s = s.substr(0, i + 1);
       break;
@@ -345,6 +369,35 @@ std::string cleanReply(const std::string & raw, std::size_t max_bytes)
   const auto b = s.find_first_not_of(' ');
   const auto e = s.find_last_not_of(' ');
   return b == std::string::npos ? std::string() : s.substr(b, e - b + 1);
+}
+
+std::pair<std::string, std::string> dateTimeText(long long unix_seconds, int utc_offset_min,
+                                                 const std::string & language)
+{
+  std::time_t t = static_cast<std::time_t>(unix_seconds);
+  std::tm tm{};
+  if (utc_offset_min < -24 * 60) {
+    localtime_r(&t, &tm);
+  } else {
+    t += static_cast<std::time_t>(utc_offset_min) * 60;
+    gmtime_r(&t, &tm);
+  }
+  static const char * months_ru[] = {"января", "февраля", "марта", "апреля", "мая", "июня", "июля",
+    "августа", "сентября", "октября", "ноября", "декабря"};
+  static const char * days_ru[] = {"воскресенье", "понедельник", "вторник", "среда", "четверг",
+    "пятница", "суббота"};
+  static const char * months_en[] = {"January", "February", "March", "April", "May", "June", "July",
+    "August", "September", "October", "November", "December"};
+  static const char * days_en[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
+    "Saturday"};
+  char hm[8];
+  std::snprintf(hm, sizeof(hm), "%02d:%02d", tm.tm_hour, tm.tm_min);
+  const std::string y = std::to_string(tm.tm_year + 1900);
+  std::string date = ru(language) ?
+    std::to_string(tm.tm_mday) + " " + months_ru[tm.tm_mon] + " " + y + " года, " + days_ru[tm.tm_wday] :
+    std::string(days_en[tm.tm_wday]) + ", " + months_en[tm.tm_mon] + " " + std::to_string(tm.tm_mday) +
+    ", " + y;
+  return {date, hm};
 }
 
 }  // namespace robot_planner::nl

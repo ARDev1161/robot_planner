@@ -253,7 +253,8 @@ TEST(Talk, RenderFactAndCleanReply)
   EXPECT_EQ(renderFact({"odd", "maria", "x"}, name, {}, "ru"), "odd(Мария, x)");
   EXPECT_EQ(renderFact({"odd", "maria"}, name, {{"odd", "{1} странная"}}, "ru"), "Мария странная");
 
-  EXPECT_EQ(cleanReply("<think>\n\n</think>\n\nПривет! Я робот. Чем помочь? Ещё."), "Привет! Я робот.");
+  EXPECT_EQ(cleanReply("<think>\n\n</think>\n\nПривет! Я робот. Чем помочь? Ещё.", 700, 2), "Привет! Я робот.");
+  EXPECT_EQ(cleanReply("Раз. Два. Три. Четыре. Пять."), "Раз. Два. Три. Четыре.");
   EXPECT_EQ(cleanReply("Здравствуйте<|im_end|>мусор"), "Здравствуйте");
   EXPECT_EQ(cleanReply("абвгд", 5), "аб…");
   EXPECT_TRUE(isQuestion("сколько заряда в батарее"));
@@ -342,4 +343,47 @@ TEST(Talk, LayoutTeachAndUnknownPlace)
   f.neighbors = {{"wc", {"corridor", "openspace"}}};
   EXPECT_EQ(*factAnswer("какие соседние с туалетами зоны?", f, "ru"), "Рядом с «wc»: corridor, openspace.");
   EXPECT_EQ(*factAnswer("что рядом с wc", f, "ru"), "Рядом с «wc»: corridor, openspace.");
+}
+
+TEST(Talk, ClockPreviewHistory)
+{
+  // 2026-12-22 15:52:00 UTC, Minsk +3.
+  const auto [date, time] = dateTimeText(1797954720LL, 180, "ru");
+  EXPECT_EQ(time, "18:52");
+  EXPECT_EQ(date, "22 декабря 2026 года, вторник");
+  RobotFacts f;
+  f.time = time;
+  f.date = date;
+  EXPECT_EQ(*factAnswer("сколько время?", f, "ru"), "Сейчас 18:52.");
+  EXPECT_EQ(*factAnswer("который час", f, "ru"), "Сейчас 18:52.");
+  EXPECT_EQ(*factAnswer("какое сегодня число?", f, "ru"), "Сегодня 22 декабря 2026 года, вторник.");
+  EXPECT_EQ(*factAnswer("дата какая", f, "ru"), "Сегодня 22 декабря 2026 года, вторник.");
+  EXPECT_FALSE(factAnswer("покажи pddl задачи поиска кружки в опенспейсе", f, "ru"));
+
+  const auto m = talkPrompt("ещё", f, "ru", {{"расскажи анекдот", "Колобок повесился."}});
+  ASSERT_EQ(m.size(), 4u);
+  EXPECT_EQ(m[1].content, "расскажи анекдот");
+  EXPECT_EQ(m[2].role, "assistant");
+  EXPECT_EQ(m[3].content, "ещё");
+
+  FakeLlm llm;
+  auto s = spec();
+  Translator tr(llm.fn(), kDomain, s.objects, s);
+  Conversation c(tr);
+  bool other = false;
+  c.setOtherHandler([&](const std::string &, bool) {other = true; return std::string("x");});
+  llm.outputs = {"(and (at robot kukhnya))"};
+  auto [rep, r] = c.handle("покажи pddl поезжай на кухню");
+  EXPECT_EQ(r.kind, "preview");
+  EXPECT_EQ(rep, "PDDL: (and (at robot1 kitchen)) (не выполняю)");
+  llm.outputs = {"NONE"};
+  EXPECT_EQ(c.handle("pddl: расскажи анекдот").first, "PDDL: NONE — это не задача для робота.");
+  EXPECT_FALSE(other);
+  // Preview survives a question about an unknown word.
+  llm.outputs = {"NONE"};
+  EXPECT_EQ(c.handle("покажи pddl съезди в переговорку").first, "Что значит «в переговорку»?");
+  llm.outputs = {"(and (at robot ofis))"};
+  auto [rep2, r2] = c.handle("офис");
+  EXPECT_EQ(r2.kind, "preview");
+  EXPECT_EQ(rep2, "Понял: «переговорку» — это офис. PDDL: (and (at robot1 office)) (не выполняю)");
 }

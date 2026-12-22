@@ -98,7 +98,12 @@ public:
     publish_goal_ = declare_parameter<bool>("publish_goal", true);
     // Phrases that are not tasks: facts (charge, place, task, abilities, places) or a free reply.
     free_talk_ = declare_parameter<bool>("free_talk", true);
-    talk_max_tokens_ = static_cast<int>(declare_parameter<int>("talk_max_tokens", 96));
+    talk_max_tokens_ = static_cast<int>(declare_parameter<int>("talk_max_tokens", 160));
+    talk_history_ = static_cast<std::size_t>(declare_parameter<int>("talk_history", 4));
+    talk_history_timeout_ = declare_parameter<double>("talk_history_timeout", 600.0);
+    robot_name_ = declare_parameter<std::string>("robot_name", "");
+    // Minutes east of UTC for the robot's clock answers; < -1440 = the system time zone.
+    utc_offset_min_ = static_cast<int>(declare_parameter<int>("utc_offset_minutes", -10000));
     battery_timeout_ = declare_parameter<double>("battery_timeout", 30.0);
     const auto battery_topic = declare_parameter<std::string>("battery_topic", "");
     if (!battery_topic.empty()) {
@@ -329,6 +334,13 @@ private:
   RobotFacts facts(const std::string & text)
   {
     RobotFacts f;
+    f.name = robot_name_;
+    const auto now = std::chrono::system_clock::now();
+    const auto [date, time] = dateTimeText(
+      std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count(), utc_offset_min_,
+      language_);
+    f.date = date;
+    f.time = time;
     f.battery_configured = static_cast<bool>(battery_sub_);
     {
       std::lock_guard<std::mutex> lock(facts_mutex_);
@@ -422,21 +434,35 @@ private:
 
   std::string otherReply(const std::string & text, bool facts_only)
   {
+    const auto now = std::chrono::steady_clock::now();
+    if (std::chrono::duration<double>(now - talk_at_).count() > talk_history_timeout_) {
+      history_.clear();  // a new conversation
+    }
     const auto f = facts(text);
+    std::string reply;
     if (auto answer = factAnswer(text, f, language_)) {
-      return *answer;
-    }
-    if (!free_talk_ || facts_only) {
+      reply = *answer;
+    } else if (!free_talk_ || facts_only) {
       return {};
+    } else {
+      try {
+        const std::vector<std::pair<std::string, std::string>> h(history_.begin(), history_.end());
+        const auto gen = backend_->generate(talkPrompt(text, f, language_, h), "", talk_max_tokens_);
+        RCLCPP_INFO(get_logger(), "talk (%.2f s): %s", gen.seconds, gen.text.c_str());
+        reply = cleanReply(gen.text);
+      } catch (const std::exception & e) {
+        RCLCPP_WARN(get_logger(), "free reply failed: %s", e.what());
+        return {};
+      }
     }
-    try {
-      const auto gen = backend_->generate(talkPrompt(text, f, language_), "", talk_max_tokens_);
-      RCLCPP_INFO(get_logger(), "talk (%.2f s): %s", gen.seconds, gen.text.c_str());
-      return cleanReply(gen.text);
-    } catch (const std::exception & e) {
-      RCLCPP_WARN(get_logger(), "free reply failed: %s", e.what());
-      return {};
+    if (talk_history_ > 0 && !reply.empty()) {
+      history_.emplace_back(text, reply);
+      while (history_.size() > talk_history_) {
+        history_.pop_front();
+      }
+      talk_at_ = now;
     }
+    return reply;
   }
 
   void say(const std::string & text)
@@ -464,7 +490,13 @@ private:
   rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr domain_cli_, problem_cli_;
 
   bool free_talk_ = true;
-  int talk_max_tokens_ = 96;
+  int talk_max_tokens_ = 160;
+  std::size_t talk_history_ = 4;
+  double talk_history_timeout_ = 600.0;
+  std::string robot_name_;
+  int utc_offset_min_ = -10000;
+  std::deque<std::pair<std::string, std::string>> history_;  // worker thread only
+  std::chrono::steady_clock::time_point talk_at_;
   double battery_timeout_ = 30.0;
   rclcpp::Subscription<sensor_msgs::msg::BatteryState>::SharedPtr battery_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr goal_status_sub_;

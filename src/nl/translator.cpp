@@ -630,6 +630,33 @@ std::pair<std::string, Result> Conversation::handle(const std::string & raw)
       text = ru;
     }
   }
+  // "покажи pddl <команда>": translate only, show the goal.
+  bool preview = false;
+  {
+    const std::string t = toLower(text);
+    for (const char * k : {"покажи pddl", "покажи цель", "покажи пддл", "show pddl", "pddl", "пддл"}) {
+      if (t.rfind(k, 0) == 0) {
+        std::size_t cut = std::string(k).size();
+        while (cut < text.size() && (text[cut] == ' ' || text[cut] == ':' || text[cut] == ',')) {
+          ++cut;
+        }
+        // "покажи pddl задачи поиска кружки" -> "поиска кружки" reads worse than keeping the rest.
+        text = text.substr(cut);
+        preview = true;
+        break;
+      }
+    }
+  }
+  if (preview) {
+    pending_.reset();
+    if (text.find_first_not_of(" \t") == std::string::npos) {
+      Result r;
+      r.kind = "invalid";
+      return {tr_.language() == "en" ? "Show the PDDL of what? E.g. \"pddl go to the kitchen\"." :
+              "PDDL чего показать? Например: «покажи pddl поезжай на кухню».", r};
+    }
+    return command(text, true);
+  }
   if (pending_) {
     const Result p = *pending_;
     pending_.reset();
@@ -639,7 +666,7 @@ std::pair<std::string, Result> Conversation::handle(const std::string & raw)
       return command(text);
     }
     if (auto taught = teach(text)) {  // explained with "X это Y": learn, then run the command
-      auto [reply, res] = command(p.cmd);
+      auto [reply, res] = command(p.cmd, p.preview);
       res.learned.insert(taught->second.learned.begin(), taught->second.learned.end());
       return {taught->first + (reply.empty() ? "" : " " + reply), res};
     }
@@ -660,7 +687,7 @@ std::pair<std::string, Result> Conversation::handle(const std::string & raw)
     tr_.learn(p.word, *obj);
     auto learned = replaceAll(replaceAll(tr_.message("learned"), "{word}", p.word), "{name}",
                               tr_.displayName(*obj));
-    auto [reply, res] = command(p.cmd);
+    auto [reply, res] = command(p.cmd, p.preview);
     res.learned[p.word] = *obj;
     return {learned + (reply.empty() ? "" : " " + reply), res};
   }
@@ -670,12 +697,28 @@ std::pair<std::string, Result> Conversation::handle(const std::string & raw)
   return command(text);
 }
 
-std::pair<std::string, Result> Conversation::command(const std::string & cmd)
+std::pair<std::string, Result> Conversation::command(const std::string & cmd, bool preview)
 {
   auto r = tr_.translate(cmd);
+  r.preview = preview;
   if (r.kind == "ask") {
     pending_ = r;
     return {r.question, r};
+  }
+  if (preview) {
+    const bool en = tr_.language() == "en";
+    if (r.kind == "goal") {
+      r.kind = "preview";
+      return {"PDDL: " + r.goal + (en ? " (not executed)" : " (не выполняю)"), r};
+    }
+    if (r.kind == "none") {
+      return {en ? "PDDL: NONE, not a task for the robot." : "PDDL: NONE — это не задача для робота.", r};
+    }
+    std::string why;
+    for (const auto & n : r.notes) {
+      why += (why.empty() ? "" : "; ") + n;
+    }
+    return {(en ? "No valid goal: " : "Цель не получилась: ") + (why.empty() ? r.raw : why), r};
   }
   if (r.kind == "goal") {
     return {tr_.message("ok"), r};
