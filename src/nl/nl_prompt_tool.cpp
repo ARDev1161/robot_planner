@@ -1,0 +1,73 @@
+// nl_prompt: the exact prompt nl_goal gives the model, for training data (no ROS, no LLM).
+//
+// Reads JSON lines on stdin, one world + command each:
+//   {"domain": "<PDDL domain text>", "objects": [["id", "type", "display name"], ...],
+//    "command": "Поезжай в кухню", "goal": "(and (robot_at bot1 loc2))" | null,
+//    "language": "ru", "examples": false}
+// and writes one JSON line per input:
+//   {"ok": true, "messages": [{"role": "system", ...}, {"role": "user", ...},
+//    {"role": "assistant", "content": "(and (at robot kukhnya))" | "NONE"}]}
+// or {"ok": false, "why": "..."} when nl_goal could not express the goal (a predicate the
+// grammar does not offer, an unknown object, a negative literal...).
+// Object labels and names follow the translator: ASCII labels transliterated from the
+// display names, the command annotated with [=label] for every object it names.
+#include <iostream>
+#include <string>
+
+#include <nlohmann/json.hpp>
+
+#include "robot_planner/nl/pddl.hpp"
+#include "robot_planner/nl/text.hpp"
+#include "robot_planner/nl/translator.hpp"
+
+using namespace robot_planner::nl;
+
+int main()
+{
+  std::string line;
+  while (std::getline(std::cin, line)) {
+    if (line.empty()) {
+      continue;
+    }
+    nlohmann::json out;
+    try {
+      const auto in = nlohmann::json::parse(line);
+      ObjectList objects;
+      std::map<std::string, std::vector<std::string>> names;
+      for (const auto & o : in.at("objects")) {
+        objects.emplace_back(o.at(0).get<std::string>(), o.at(1).get<std::string>());
+        names[toLower(o.at(0).get<std::string>())] = {o.at(2).get<std::string>()};
+      }
+      NlSpec spec;  // no fixed examples: a fine-tuned model works zero-shot
+      std::vector<ChatMessage> seen;
+      GenerateFn capture = [&](const std::vector<ChatMessage> & m, const std::string &, int) {
+          seen = m;
+          return Generation{"NONE", 0.0};
+        };
+      Translator tr(capture, in.at("domain").get<std::string>(), objects, spec, "",
+                    in.value("language", std::string("ru")));
+      tr.setExtraNames(names);
+      tr.setObjects(objects);
+      const auto command = in.at("command").get<std::string>();
+      tr.translate(command);  // builds the prompt exactly as at run time
+      std::string answer = "NONE";
+      if (in.contains("goal") && in.at("goal").is_string()) {
+        const auto goal = in.at("goal").get<std::string>();
+        if (goal.find("(not") != std::string::npos) {
+          throw std::runtime_error("negative literal (the run-time grammar has no not)");
+        }
+        answer = tr.modelGoal(goal);  // throws when nl_goal could not produce it
+      }
+      out["ok"] = true;
+      out["messages"] = nlohmann::json::array();
+      for (const auto & m : seen) {
+        out["messages"].push_back({{"role", m.role}, {"content", m.content}});
+      }
+      out["messages"].push_back({{"role", "assistant"}, {"content", answer}});
+    } catch (const std::exception & e) {
+      out = {{"ok", false}, {"why", e.what()}};
+    }
+    std::cout << out.dump() << "\n";
+  }
+  return 0;
+}

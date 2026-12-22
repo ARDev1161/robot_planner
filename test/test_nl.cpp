@@ -497,3 +497,13 @@ TEST(Translator, NumberedZones)
   llm.outputs = {"(and (at robot entrance))"};
   EXPECT_EQ(tr.translate("Езжай в zone 5").kind, "ask");
 }
+
+TEST(Translator, ModelGoalForTraining)
+{
+  FakeLlm llm;
+  auto s = spec();
+  Translator tr(llm.fn(), kDomain, s.objects, s);
+  EXPECT_EQ(tr.modelGoal("(and (at robot1 kitchen) (visited hall))"), "(and (at robot kukhnya) (visited holl))");
+  EXPECT_THROW(tr.modelGoal("(and (at robot1 nowhere))"), std::invalid_argument);
+  EXPECT_THROW(tr.modelGoal("(and (at robot1 kitchen) (at robot1 hall))"), std::invalid_argument);  // mutex
+}

@@ -91,6 +91,9 @@ public:
   std::vector<std::string> mentionedObjects(const std::string & text) const;
   // Domain type of a current object ("" if unknown).
   std::string typeOf(const std::string & object) const;
+  // A goal over object ids as the model must write it (labels), checked against the
+  // grammar; throws std::invalid_argument when the model could not produce it.
+  std::string modelGoal(const std::string & goal_ids) const;
 
 private:
   std::pair<std::vector<std::string>, std::map<std::size_t, std::string>> mentions(
