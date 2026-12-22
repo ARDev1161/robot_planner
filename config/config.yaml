@@ -70,5 +70,13 @@ nl_goal:
     reply_topic: "/robot_planner/reply"
     goal_topic: "/robot_planner/goal"
     status_topic: "/robot_planner/nl_status"
+    # Phrases that are not tasks: questions about charge, place, current task, abilities,
+    # places and the planning problem are answered from facts; anything else gets a short
+    # free reply from the LLM (free_talk: false = the fixed "not a task" message).
+    free_talk: true
+    talk_max_tokens: 96
+    battery_topic: ""                  # sensor_msgs/BatteryState; empty = no battery
+    battery_timeout: 30.0              # older readings count as unknown
+    goal_status_topic: "/robot_planner/goal_status"
     question_timeout: 60.0
     publish_goal: true

@@ -5,6 +5,7 @@
 // loads the one named by its `llm_backend` parameter and lets it declare its own
 // parameters under the `llm.` prefix. Built in: robot_planner/LlamaCppServerBackend.
 //
+// An empty grammar means unconstrained generation (free replies to small talk).
 // Grammars use the common subset of llama.cpp GBNF and xgrammar EBNF
 // (::=, "literals", |, ( ), {m,n}); their literals are ASCII.
 #pragma once
@@ -26,7 +27,7 @@ public:
   // Called once after loading; declare parameters as prefix + "name" (prefix is "llm.").
   virtual void initialize(const rclcpp::Node::SharedPtr & node, const std::string & prefix) = 0;
 
-  // Greedy generation constrained by `grammar`; throws std::runtime_error on failure.
+  // Greedy generation constrained by `grammar` (none when empty); throws std::runtime_error on failure.
   virtual Generation generate(const std::vector<ChatMessage> & messages, const std::string & grammar,
                               int max_tokens) = 0;
 };

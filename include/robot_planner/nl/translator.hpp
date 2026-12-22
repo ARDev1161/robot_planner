@@ -33,6 +33,8 @@ struct NlSpec
   std::map<std::string, std::vector<std::string>> names;    // object -> words operators use
   std::map<std::string, std::string> type_map;              // problem type -> domain type
   std::vector<std::pair<std::string, std::string>> examples;  // (command, goal); $robot = robot object
+  std::map<std::string, std::string> actions;               // action -> phrase for "what can you do"
+  std::map<std::string, std::string> predicates;            // predicate -> phrase, {1} {2} = arguments
 
   static NlSpec fromJson(const nlohmann::json & j);
 };
@@ -79,6 +81,14 @@ public:
   const std::string & label(const std::string & object) const {return label_.at(object);}
   std::string message(const std::string & key) const;
   const std::map<std::string, std::vector<std::string>> & learned() const {return learned_;}
+  const Domain & domain() const {return domain_;}
+  const NlSpec & spec() const {return spec_;}
+  // Names of the current objects of the given domain type (and its subtypes).
+  std::vector<std::string> namesOfType(const std::string & type) const;
+  // Current objects named in the text (by names or learned words), in order of appearance.
+  std::vector<std::string> mentionedObjects(const std::string & text) const;
+  // Domain type of a current object ("" if unknown).
+  std::string typeOf(const std::string & object) const;
 
 private:
   std::pair<std::vector<std::string>, std::map<std::size_t, std::string>> mentions(
@@ -115,7 +125,11 @@ private:
 class Conversation
 {
 public:
+  // Reply to a phrase that is not a task; empty = the default "not a task" message.
+  using OtherFn = std::function<std::string(const std::string & text)>;
+
   explicit Conversation(Translator & translator) : tr_(translator) {}
+  void setOtherHandler(OtherFn fn) {other_ = std::move(fn);}
 
   // Robot reply (may be empty) and the result; result.kind == "goal" carries the goal.
   std::pair<std::string, Result> handle(const std::string & text);
@@ -127,6 +141,7 @@ private:
 
   Translator & tr_;
   std::optional<Result> pending_;
+  OtherFn other_;
 };
 
 }  // namespace robot_planner::nl

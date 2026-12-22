@@ -11,13 +11,16 @@
 // /pddl/get_domain and /pddl/get_problem when they answer, else from domain_file /
 // problem_file / nl_config. Words the operator explains are kept in synonyms_file.
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
+#include <algorithm>
 #include <cstdlib>
 #include <deque>
 #include <fstream>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -26,10 +29,12 @@
 #include <nlohmann/json.hpp>
 #include <pluginlib/class_loader.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/battery_state.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <std_srvs/srv/trigger.hpp>
 
 #include "robot_planner/nl/llm_backend.hpp"
+#include "robot_planner/nl/talk.hpp"
 #include "robot_planner/nl/text.hpp"
 #include "robot_planner/nl/translator.hpp"
 #include "robot_planner/zones.hpp"
@@ -82,6 +87,29 @@ public:
     const auto problem_service = declare_parameter<std::string>("problem_service", "/pddl/get_problem");
     question_timeout_ = declare_parameter<double>("question_timeout", 60.0);
     publish_goal_ = declare_parameter<bool>("publish_goal", true);
+    // Phrases that are not tasks: facts (charge, place, task, abilities, places) or a free reply.
+    free_talk_ = declare_parameter<bool>("free_talk", true);
+    talk_max_tokens_ = static_cast<int>(declare_parameter<int>("talk_max_tokens", 96));
+    battery_timeout_ = declare_parameter<double>("battery_timeout", 30.0);
+    const auto battery_topic = declare_parameter<std::string>("battery_topic", "");
+    if (!battery_topic.empty()) {
+      battery_sub_ = create_subscription<sensor_msgs::msg::BatteryState>(
+        battery_topic, rclcpp::SensorDataQoS(),
+        [this](sensor_msgs::msg::BatteryState::ConstSharedPtr msg) {
+          std::lock_guard<std::mutex> lock(facts_mutex_);
+          battery_ = *msg;
+          battery_at_ = std::chrono::steady_clock::now();
+        });
+    }
+    const auto goal_status_topic = declare_parameter<std::string>("goal_status_topic",
+        "/robot_planner/goal_status");
+    if (!goal_status_topic.empty()) {
+      goal_status_sub_ = create_subscription<std_msgs::msg::String>(
+        goal_status_topic, 10, [this](std_msgs::msg::String::ConstSharedPtr msg) {
+          std::lock_guard<std::mutex> lock(facts_mutex_);
+          task_status_ = msg->data;
+        });
+    }
 
     reply_pub_ = create_publisher<std_msgs::msg::String>(
       declare_parameter<std::string>("reply_topic", "/robot_planner/reply"), 10);
@@ -204,6 +232,7 @@ private:
       },
       *domain, currentObjects(), spec_, synonyms_file_, language_);
     conversation_ = std::make_unique<Conversation>(*translator_);
+    conversation_->setOtherHandler([this](const std::string & text) {return otherReply(text);});
   }
 
   void run()
@@ -268,6 +297,89 @@ private:
     }
   }
 
+  // goal_gateway status "state: detail" -> still running?
+  static bool taskActive(const std::string & status)
+  {
+    const auto state = status.substr(0, status.find(':'));
+    return state == "submitted" || state == "accepted" || state == "planned";
+  }
+
+  RobotFacts facts(const std::string & text)
+  {
+    RobotFacts f;
+    f.battery_configured = static_cast<bool>(battery_sub_);
+    {
+      std::lock_guard<std::mutex> lock(facts_mutex_);
+      if (battery_ && std::chrono::duration<double>(std::chrono::steady_clock::now() - battery_at_).count() <
+        battery_timeout_)
+      {
+        double p = battery_->percentage;
+        if (std::isfinite(p)) {
+          f.battery_percent = p <= 1.0 ? p * 100.0 : p;
+        }
+        using BS = sensor_msgs::msg::BatteryState;
+        if (battery_->power_supply_status != BS::POWER_SUPPLY_STATUS_UNKNOWN) {
+          f.charging = battery_->power_supply_status == BS::POWER_SUPPLY_STATUS_CHARGING;
+        }
+      }
+      f.task = task_status_;
+      f.task_active = taskActive(task_status_);
+    }
+    f.abilities = describeActions(translator_->domain().actions, translator_->spec().actions, language_);
+    f.places = translator_->namesOfType("location");
+    // Everything the planner's problem knows: where the robot is, people, visited zones...
+    const auto name = [this](const std::string & o) {return translator_->displayName(o);};
+    const auto & predicates = translator_->spec().predicates;
+    std::set<std::string> robots;
+    std::vector<Fact> init;
+    if (auto problem = callTrigger(problem_cli_, 1.0)) {
+      for (const auto & [o, t] : parseProblemObjects(*problem)) {
+        if (toLower(t) == "robot") {
+          robots.insert(toLower(o));
+        }
+      }
+      init = parseProblemInit(*problem);
+    }
+    for (const auto & fact : init) {
+      if (fact.size() == 3 && fact[0] == "at" && robots.count(fact[1]) && !f.place) {
+        f.place = name(fact[2]);
+      }
+      f.world.push_back(renderFact(fact, name, predicates, language_));
+    }
+    for (const auto & o : translator_->mentionedObjects(text)) {
+      if (robots.count(o) || translator_->typeOf(o) == "robot") {
+        continue;
+      }
+      std::vector<std::string> about;
+      for (const auto & fact : init) {
+        if (std::find(fact.begin() + 1, fact.end(), o) != fact.end()) {
+          about.push_back(renderFact(fact, name, predicates, language_));
+        }
+      }
+      f.mentioned.emplace_back(name(o), about);
+    }
+    return f;
+  }
+
+  std::string otherReply(const std::string & text)
+  {
+    const auto f = facts(text);
+    if (auto answer = factAnswer(text, f, language_)) {
+      return *answer;
+    }
+    if (!free_talk_) {
+      return {};
+    }
+    try {
+      const auto gen = backend_->generate(talkPrompt(text, f, language_), "", talk_max_tokens_);
+      RCLCPP_INFO(get_logger(), "talk (%.2f s): %s", gen.seconds, gen.text.c_str());
+      return cleanReply(gen.text);
+    } catch (const std::exception & e) {
+      RCLCPP_WARN(get_logger(), "free reply failed: %s", e.what());
+      return {};
+    }
+  }
+
   void say(const std::string & text)
   {
     RCLCPP_INFO(get_logger(), "reply: %s", text.c_str());
@@ -291,6 +403,16 @@ private:
   std::string zone_name_format_;
   std::map<std::string, std::vector<std::string>> zone_names_;
   rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr domain_cli_, problem_cli_;
+
+  bool free_talk_ = true;
+  int talk_max_tokens_ = 96;
+  double battery_timeout_ = 30.0;
+  rclcpp::Subscription<sensor_msgs::msg::BatteryState>::SharedPtr battery_sub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr goal_status_sub_;
+  std::mutex facts_mutex_;
+  std::optional<sensor_msgs::msg::BatteryState> battery_;
+  std::chrono::steady_clock::time_point battery_at_;
+  std::string task_status_;
 
   std::mutex mutex_;
   std::condition_variable cv_;

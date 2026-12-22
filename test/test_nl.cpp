@@ -1,6 +1,7 @@
 // nl translator tests with a scripted fake LLM (no model needed).
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <deque>
 #include <filesystem>
@@ -11,6 +12,7 @@
 #include "robot_planner/nl/llm_types.hpp"
 #include "robot_planner/nl/pddl.hpp"
 #include "robot_planner/nl/text.hpp"
+#include "robot_planner/nl/talk.hpp"
 #include "robot_planner/nl/translator.hpp"
 
 using namespace robot_planner::nl;
@@ -194,4 +196,81 @@ TEST(Translator, ZoneNamesFromTheMap)
   const auto r = tr.translate("Поезжай в переговорку");
   EXPECT_EQ(r.kind, "goal");
   EXPECT_EQ(r.goal, "(and (at robot1 zone_3))");
+}
+
+TEST(Talk, DomainActionsAndAbilities)
+{
+  const auto d = parseDomain(kDomain);
+  ASSERT_FALSE(d.actions.empty());
+  EXPECT_EQ(d.actions.front(), "move");
+  const auto ab = describeActions(d.actions, {{"wait", ""}}, "ru");
+  EXPECT_NE(std::find(ab.begin(), ab.end(), "ездить в места на карте"), ab.end());
+  EXPECT_EQ(std::find(ab.begin(), ab.end(), "ждать на месте"), ab.end());  // hidden by override
+}
+
+TEST(Talk, FactAnswers)
+{
+  RobotFacts f;
+  EXPECT_EQ(*factAnswer("сколько у тебя заряда", f, "ru"), "Датчик заряда не подключён.");
+  f.battery_configured = true;
+  EXPECT_EQ(*factAnswer("Какой заряд батареи?", f, "ru"), "Не знаю: данные о заряде не приходят.");
+  f.battery_percent = 76.4;
+  f.charging = true;
+  EXPECT_EQ(*factAnswer("сколько у тебя заряда", f, "ru"), "Заряд 76%, заряжаюсь.");
+  EXPECT_EQ(*factAnswer("где ты?", f, "ru"), "Не знаю, где я: положение на карте не определено.");
+  f.place = "кухня";
+  EXPECT_EQ(*factAnswer("Где ты сейчас находишься", f, "ru"), "Я в зоне «кухня».");
+  f.abilities = {"ездить в места на карте", "искать людей и предметы"};
+  f.places = {"кухня", "холл"};
+  EXPECT_EQ(*factAnswer("что ты умеешь", f, "ru"),
+    "Я умею ездить в места на карте, искать людей и предметы. Места на карте: кухня, холл. "
+    "Например: «Поезжай в кухня».");
+  EXPECT_EQ(*factAnswer("какие зоны есть", f, "ru"), "Места на карте: кухня, холл.");
+  EXPECT_EQ(*factAnswer("что делаешь?", f, "ru"), "Сейчас ничего не делаю.");
+  f.task = "planned: move";
+  f.task_active = true;
+  EXPECT_EQ(*factAnswer("Чем занят?", f, "ru"), "Выполняю задачу (planned: move).");
+  EXPECT_EQ(*factAnswer("что ты знаешь", f, "ru"), "Об обстановке я пока ничего не знаю.");
+  f.world = {"робот в зоне «кухня»", "зона «холл» уже посещена"};
+  EXPECT_EQ(*factAnswer("Что тебе известно?", f, "ru"),
+    "Я знаю: робот в зоне «кухня»; зона «холл» уже посещена.");
+  f.mentioned = {{"Мария", {"Мария в зоне «холл»"}}, {"Иван", {}}};
+  EXPECT_EQ(*factAnswer("Где Мария и Иван?", f, "ru"),
+    "Мария в зоне «холл». Про «Иван» я ничего не знаю.");
+  EXPECT_FALSE(factAnswer("привет", f, "ru"));
+  EXPECT_FALSE(factAnswer("как дела?", f, "ru"));
+  EXPECT_EQ(factAnswer("What can you do?", f, "en")->substr(0, 6), "I can ");
+}
+
+TEST(Talk, RenderFactAndCleanReply)
+{
+  auto name = [](const std::string & o) {return o == "maria" ? std::string("Мария") : o;};
+  EXPECT_EQ(renderFact({"person_at", "maria", "hall"}, name, {}, "ru"), "Мария в зоне «hall»");
+  EXPECT_EQ(renderFact({"odd", "maria", "x"}, name, {}, "ru"), "odd(Мария, x)");
+  EXPECT_EQ(renderFact({"odd", "maria"}, name, {{"odd", "{1} странная"}}, "ru"), "Мария странная");
+
+  EXPECT_EQ(cleanReply("<think>\n\n</think>\n\nПривет! Я робот. Чем помочь? Ещё."), "Привет! Я робот.");
+  EXPECT_EQ(cleanReply("Здравствуйте<|im_end|>мусор"), "Здравствуйте");
+  EXPECT_EQ(cleanReply("абвгд", 5), "аб…");
+}
+
+TEST(Talk, ConversationOtherHandler)
+{
+  FakeLlm llm;
+  auto s = spec();
+  Translator tr(llm.fn(), kDomain, s.objects, s);
+  Conversation c(tr);
+  std::vector<std::string> asked;
+  c.setOtherHandler([&](const std::string & t) {asked.push_back(t); return t == "привет" ? "Привет!" : "";});
+  llm.outputs = {"NONE"};
+  auto [reply, r] = c.handle("привет");
+  EXPECT_EQ(reply, "Привет!");
+  EXPECT_EQ(r.kind, "none");
+  llm.outputs = {"NONE"};
+  EXPECT_EQ(c.handle("Какая погода в Москве?").first, "Это не задача для меня.");  // empty -> default
+  llm.outputs = {"(and (at robot kukhnya))"};
+  EXPECT_EQ(c.handle("Поезжай на кухню").second.kind, "goal");
+  EXPECT_EQ(asked.size(), 2u);
+  EXPECT_EQ(tr.mentionedObjects("Где Мария?"), std::vector<std::string>{"maria"});
+  EXPECT_EQ(tr.typeOf("maria"), "person");
 }

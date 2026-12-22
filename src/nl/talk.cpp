@@ -1,0 +1,318 @@
+#include "robot_planner/nl/talk.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+#include "robot_planner/nl/text.hpp"
+
+namespace robot_planner::nl
+{
+namespace
+{
+
+bool ru(const std::string & language) {return language != "en";}
+
+std::string join(const std::vector<std::string> & v, const std::string & sep)
+{
+  std::string out;
+  for (std::size_t i = 0; i < v.size(); ++i) {
+    out += (i ? sep : "") + v[i];
+  }
+  return out;
+}
+
+bool startsWith(const std::string & s, const std::string & p) {return s.rfind(p, 0) == 0;}
+
+bool anyPrefix(const std::vector<std::string> & ws, const std::vector<std::string> & prefixes)
+{
+  for (const auto & w : ws) {
+    for (const auto & p : prefixes) {
+      if (startsWith(w, p)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool has(const std::vector<std::string> & ws, const std::string & w)
+{
+  return std::find(ws.begin(), ws.end(), w) != ws.end();
+}
+
+std::string percent(double p)
+{
+  char buf[16];
+  std::snprintf(buf, sizeof(buf), "%.0f", std::clamp(p, 0.0, 100.0));
+  return buf;
+}
+
+std::string batteryText(const RobotFacts & f, bool r)
+{
+  if (!f.battery_configured) {
+    return r ? "Датчик заряда не подключён." : "No battery sensor is connected.";
+  }
+  if (!f.battery_percent) {
+    return r ? "Не знаю: данные о заряде не приходят." : "I don't know: no battery data is coming in.";
+  }
+  std::string s = (r ? "Заряд " : "Battery at ") + percent(*f.battery_percent) + "%";
+  if (f.charging && *f.charging) {
+    s += r ? ", заряжаюсь" : ", charging";
+  }
+  return s + ".";
+}
+
+std::string placeText(const RobotFacts & f, bool r)
+{
+  if (!f.place) {
+    return r ? "Не знаю, где я: положение на карте не определено." : "I don't know where I am on the map.";
+  }
+  return (r ? "Я в зоне «" : "I am in \"") + *f.place + (r ? "»." : "\".");
+}
+
+std::string taskText(const RobotFacts & f, bool r)
+{
+  if (f.task_active) {
+    return (r ? "Выполняю задачу (" : "Working on a task (") + f.task + ").";
+  }
+  if (f.task.empty()) {
+    return r ? "Сейчас ничего не делаю." : "I'm not doing anything right now.";
+  }
+  return (r ? "Сейчас ничего не делаю. Последняя задача: " : "Idle. Last task: ") + f.task + ".";
+}
+
+std::string placesText(const RobotFacts & f, bool r)
+{
+  if (f.places.empty()) {
+    return r ? "Мест на карте пока нет." : "There are no places on the map yet.";
+  }
+  return (r ? "Места на карте: " : "Places on the map: ") + join(f.places, ", ") + ".";
+}
+
+std::string abilitiesText(const RobotFacts & f, bool r)
+{
+  std::string s;
+  if (f.abilities.empty()) {
+    s = r ? "Задач я пока выполнять не умею." : "I can't do any tasks yet.";
+  } else {
+    s = (r ? "Я умею " : "I can ") + join(f.abilities, ", ") + ".";
+  }
+  if (!f.places.empty()) {
+    s += (r ? " Места на карте: " : " Places on the map: ") + join(f.places, ", ") + ".";
+    s += r ? " Например: «Поезжай в " + f.places.front() + "»." :
+      " For example: \"Go to " + f.places.front() + "\".";
+  }
+  return s;
+}
+
+std::string knowledgeText(const RobotFacts & f, bool r)
+{
+  if (f.world.empty()) {
+    return r ? "Об обстановке я пока ничего не знаю." : "I don't know anything about the surroundings yet.";
+  }
+  const std::size_t n = std::min<std::size_t>(f.world.size(), 12);
+  std::vector<std::string> head(f.world.begin(), f.world.begin() + static_cast<long>(n));
+  std::string s = (r ? "Я знаю: " : "I know: ") + join(head, "; ");
+  if (f.world.size() > n) {
+    s += r ? " и ещё " + std::to_string(f.world.size() - n) + "." : " and " +
+      std::to_string(f.world.size() - n) + " more.";
+  } else {
+    s += ".";
+  }
+  return s;
+}
+
+std::string aboutText(const RobotFacts & f, bool r)
+{
+  std::vector<std::string> parts;
+  for (const auto & [name, facts] : f.mentioned) {
+    if (facts.empty()) {
+      parts.push_back((r ? "Про «" : "I know nothing about \"") + name + (r ? "» я ничего не знаю." : "\"."));
+    } else {
+      parts.push_back(join(facts, "; ") + ".");
+    }
+  }
+  return join(parts, " ");
+}
+
+}  // namespace
+
+std::string renderFact(const Fact & fact, const std::function<std::string(const std::string &)> & name,
+                       const std::map<std::string, std::string> & overrides, const std::string & language)
+{
+  static const std::map<std::string, std::pair<std::string, std::string>> known = {
+    {"at", {"{1} в зоне «{2}»", "{1} is in \"{2}\""}},
+    {"person_at", {"{1} в зоне «{2}»", "{1} is in \"{2}\""}},
+    {"visited", {"зона «{1}» уже посещена", "\"{1}\" has been visited"}},
+    {"patrol_point", {"зона «{1}» — точка патруля", "\"{1}\" is a patrol point"}},
+    {"following", {"{1} следует за {2}", "{1} is following {2}"}},
+    {"found", {"{1} нашёл {2}", "{1} has found {2}"}},
+    {"video_active", {"{1} ведёт видеонаблюдение", "{1} is recording video"}},
+  };
+  if (fact.empty()) {
+    return {};
+  }
+  std::string tpl;
+  if (auto o = overrides.find(fact[0]); o != overrides.end()) {
+    tpl = o->second;
+  } else if (auto k = known.find(fact[0]); k != known.end()) {
+    tpl = ru(language) ? k->second.first : k->second.second;
+  }
+  if (tpl.empty()) {
+    std::vector<std::string> args;
+    for (std::size_t i = 1; i < fact.size(); ++i) {
+      args.push_back(name(fact[i]));
+    }
+    return fact[0] + "(" + join(args, ", ") + ")";
+  }
+  for (std::size_t i = 1; i < fact.size(); ++i) {
+    const std::string key = "{" + std::to_string(i) + "}";
+    for (auto p = tpl.find(key); p != std::string::npos; p = tpl.find(key)) {
+      tpl.replace(p, key.size(), name(fact[i]));
+    }
+  }
+  return tpl;
+}
+
+std::vector<std::string> describeActions(const std::vector<std::string> & actions,
+                                         const std::map<std::string, std::string> & overrides,
+                                         const std::string & language)
+{
+  static const std::map<std::string, std::pair<std::string, std::string>> known = {
+    {"move", {"ездить в места на карте", "drive to places on the map"}},
+    {"visit", {"объезжать места", "visit places"}},
+    {"patrol_move", {"патрулировать", "patrol"}},
+    {"follow_person", {"ехать за человеком", "follow a person"}},
+    {"search", {"искать людей и предметы", "search for people and things"}},
+    {"wait", {"ждать на месте", "wait in place"}},
+    {"wait_and_watch", {"ждать и наблюдать", "wait and watch"}},
+    {"charge", {"ехать на зарядку", "go to the charger"}},
+    {"pickup", {"брать предметы", "pick things up"}},
+    {"drop", {"оставлять предметы", "drop things off"}},
+  };
+  std::vector<std::string> out;
+  for (const auto & a : actions) {
+    std::string text;
+    if (auto o = overrides.find(a); o != overrides.end()) {
+      text = o->second;
+    } else if (auto k = known.find(a); k != known.end()) {
+      text = ru(language) ? k->second.first : k->second.second;
+    }
+    if (!text.empty() && std::find(out.begin(), out.end(), text) == out.end()) {
+      out.push_back(text);
+    }
+  }
+  return out;
+}
+
+std::optional<std::string> factAnswer(const std::string & text, const RobotFacts & facts,
+                                      const std::string & language)
+{
+  const bool r = ru(language);
+  const auto ws = words(text);
+  if (anyPrefix(ws, {"заряд", "батаре", "аккум", "battery", "charge"})) {
+    return batteryText(facts, r);
+  }
+  if ((has(ws, "где") && (has(ws, "ты") || has(ws, "вы"))) || (has(ws, "where") && has(ws, "you")) ||
+    anyPrefix(ws, {"находишь", "местоположен"}))
+  {
+    return placeText(facts, r);
+  }
+  // Where is / what about a named object: its facts from the planning problem.
+  if (!facts.mentioned.empty() &&
+    (has(ws, "где") || has(ws, "where") || has(ws, "про") || has(ws, "about") ||
+    anyPrefix(ws, {"знаешь", "известн", "know"})))
+  {
+    return aboutText(facts, r);
+  }
+  if ((anyPrefix(ws, {"знаешь", "известн", "обстановк"}) && (has(ws, "что") || has(ws, "ты"))) ||
+    (has(ws, "what") && has(ws, "know")))
+  {
+    return knowledgeText(facts, r);
+  }
+  if ((anyPrefix(ws, {"зон", "мест", "комнат", "помещен"}) &&
+    (anyPrefix(ws, {"как", "куда", "список", "знаешь", "есть", "перечисл", "назов"}))) ||
+    ((has(ws, "zones") || has(ws, "places") || has(ws, "rooms")) && (has(ws, "what") || has(ws, "which"))))
+  {
+    return placesText(facts, r);
+  }
+  if (anyPrefix(ws, {"умеешь", "можешь", "умеете", "можете", "способен", "команд"}) ||
+    (has(ws, "can") && has(ws, "you")))
+  {
+    return abilitiesText(facts, r);
+  }
+  if ((has(ws, "что") && anyPrefix(ws, {"делаешь", "делаете"})) || anyPrefix(ws, {"занят", "статус"}) ||
+    has(ws, "status") || (has(ws, "what") && has(ws, "doing")))
+  {
+    return taskText(facts, r);
+  }
+  return std::nullopt;
+}
+
+std::vector<ChatMessage> talkPrompt(const std::string & text, const RobotFacts & facts,
+                                    const std::string & language)
+{
+  const bool r = ru(language);
+  std::string sys = r ?
+    "Ты — мобильный робот, с тобой по чату говорит оператор. Отвечай по-русски, коротко: одно-два "
+    "простых предложения, без списков и без эмодзи. Не выдумывай фактов о себе и не обещай того, "
+    "чего не умеешь. Если оператор хочет, чтобы ты что-то сделал, а ты этого не умеешь, так и скажи. "
+    "Факты о тебе:\n" :
+    "You are a mobile robot chatting with your operator. Reply in English, briefly: one or two simple "
+    "sentences, no lists, no emoji. Don't make up facts about yourself or promise what you can't do. "
+    "If the operator asks for something you can't do, say so. Facts about you:\n";
+  sys += "- " + abilitiesText(facts, r) + "\n";
+  sys += "- " + placeText(facts, r) + "\n";
+  sys += "- " + batteryText(facts, r) + "\n";
+  sys += "- " + taskText(facts, r) + "\n";
+  if (!facts.world.empty()) {
+    sys += (r ? "Что ты знаешь об обстановке:\n" : "What you know about the surroundings:\n");
+    for (std::size_t i = 0; i < facts.world.size() && i < 30; ++i) {
+      sys += "- " + facts.world[i] + "\n";
+    }
+  }
+  return {{"system", sys}, {"user", text}};
+}
+
+std::string cleanReply(const std::string & raw, std::size_t max_bytes)
+{
+  std::string s = raw;
+  if (auto e = s.find("</think>"); e != std::string::npos) {
+    s = s.substr(e + 8);
+  } else if (auto b = s.find("<think>"); b != std::string::npos) {
+    s = s.substr(0, b);
+  }
+  for (const char * tag : {"<|im_end|>", "<|im_start|>", "<|eot_id|>"}) {
+    if (auto p = s.find(tag); p != std::string::npos) {
+      s = s.substr(0, p);
+    }
+  }
+  for (auto & c : s) {
+    if (c == '\n' || c == '\r' || c == '\t') {
+      c = ' ';
+    }
+  }
+  // At most two sentences.
+  int sentences = 0;
+  for (std::size_t i = 0; i < s.size(); ++i) {
+    if ((s[i] == '.' || s[i] == '!' || s[i] == '?') && (i + 1 == s.size() || s[i + 1] == ' ') &&
+      ++sentences == 2)
+    {
+      s = s.substr(0, i + 1);
+      break;
+    }
+  }
+  if (s.size() > max_bytes) {
+    std::size_t end = max_bytes;
+    while (end > 0 && (static_cast<unsigned char>(s[end]) & 0xC0) == 0x80) {
+      --end;
+    }
+    s = s.substr(0, end) + "…";
+  }
+  const auto b = s.find_first_not_of(' ');
+  const auto e = s.find_last_not_of(' ');
+  return b == std::string::npos ? std::string() : s.substr(b, e - b + 1);
+}
+
+}  // namespace robot_planner::nl
