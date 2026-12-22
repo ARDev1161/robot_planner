@@ -444,6 +444,22 @@ Result Translator::translate(const std::string & cmd)
     if (!moving.empty() && !isQuestion(cmd)) {
       return ask(moving, "NONE");
     }
+    // "знаешь где туалеты?": the place asked about is unknown -> ask what it is.
+    const auto where = std::find_if(ws.begin(), ws.end(), [](const std::string & w) {
+        return w == "где" || w == "where";
+      });
+    if (where != ws.end() && found.empty()) {
+      const auto at = static_cast<std::size_t>(where - ws.begin());
+      std::vector<std::size_t> after;
+      for (auto i : cand) {
+        if (i > at && ws[i] != "ты" && ws[i] != "вы" && ws[i] != "you" && ws[i] != "находишься") {
+          after.push_back(i);
+        }
+      }
+      if (!after.empty()) {
+        return ask(after, "NONE");
+      }
+    }
     res.kind = "none";
     res.goal = "NONE";
     return res;
@@ -553,8 +569,55 @@ void Translator::learn(const std::string & word, const std::string & object)
   std::filesystem::rename(tmp, path);
 }
 
-std::pair<std::string, Result> Conversation::handle(const std::string & text)
+std::optional<std::pair<std::string, Result>> Conversation::teach(const std::string & text)
 {
+  const std::string t = toLower(text);
+  for (const char * sep : {" это ", " — ", " - ", " значит ", " = "}) {
+    const auto p = t.find(sep);
+    if (p == std::string::npos || isQuestion(text)) {
+      continue;
+    }
+    const std::string left = text.substr(0, p), right = text.substr(p + std::string(sep).size());
+    const auto lo = tr_.mentionedObjects(left), ro = tr_.mentionedObjects(right);
+    if (lo.size() + ro.size() != 1) {
+      return std::nullopt;
+    }
+    const std::string & object = lo.empty() ? ro[0] : lo[0];
+    const std::string & other = lo.empty() ? left : right;
+    std::string word;
+    for (const auto & w : words(other)) {
+      if (!isStopWord(w) && !isCancel(w) && charCount(w) > 2 && w != "это" && w != "зона" && w != "зону") {
+        word = w;  // the last content word: "наши туалеты" -> "туалеты"
+      }
+    }
+    if (word.empty()) {
+      return std::nullopt;
+    }
+    tr_.learn(word, object);
+    Result r;
+    r.kind = "learned";
+    r.cmd = text;
+    r.learned[word] = object;
+    return std::make_pair(replaceAll(replaceAll(tr_.message("learned"), "{word}", word), "{name}",
+      tr_.displayName(object)), r);
+  }
+  return std::nullopt;
+}
+
+std::pair<std::string, Result> Conversation::handle(const std::string & raw)
+{
+  // Russian typed in the English layout ("f rfrbt pjys tcnm" = "а какие зоны есть").
+  std::string text = raw;
+  if (tr_.language() == "ru" && isAscii(raw) && !words(raw).empty()) {
+    const auto ru = fromQwerty(raw);
+    bool russian = isQuestion(ru) || !tr_.mentionedObjects(ru).empty();
+    for (const auto & w : words(ru)) {
+      russian = russian || (isStopWord(w) && !isAscii(w));
+    }
+    if (russian && tr_.mentionedObjects(raw).empty()) {
+      text = ru;
+    }
+  }
   if (pending_) {
     const Result p = *pending_;
     pending_.reset();
@@ -562,6 +625,11 @@ std::pair<std::string, Result> Conversation::handle(const std::string & text)
     // command and handle the question, so its words are never learned as a synonym.
     if (isQuestion(text) && !isCancel(text)) {
       return command(text);
+    }
+    if (auto taught = teach(text)) {  // explained with "X это Y": learn, then run the command
+      auto [reply, res] = command(p.cmd);
+      res.learned.insert(taught->second.learned.begin(), taught->second.learned.end());
+      return {taught->first + (reply.empty() ? "" : " " + reply), res};
     }
     const auto obj = tr_.resolve(p.word, text);
     if (!obj) {
@@ -583,6 +651,9 @@ std::pair<std::string, Result> Conversation::handle(const std::string & text)
     auto [reply, res] = command(p.cmd);
     res.learned[p.word] = *obj;
     return {learned + (reply.empty() ? "" : " " + reply), res};
+  }
+  if (auto taught = teach(text)) {
+    return *taught;
   }
   return command(text);
 }

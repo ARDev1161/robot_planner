@@ -357,6 +357,10 @@ private:
         continue;
       }
       std::vector<std::string> about;
+      if (translator_->domain().isSubtype(translator_->typeOf(o), "location")) {
+        about.push_back(language_ == "en" ? "\"" + name(o) + "\" is a place on the map" :
+                        "«" + name(o) + "» — место на карте");
+      }
       for (const auto & fact : init) {
         if (std::find(fact.begin() + 1, fact.end(), o) != fact.end()) {
           about.push_back(renderFact(fact, name, predicates, language_));

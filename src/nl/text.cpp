@@ -241,6 +241,19 @@ bool isCancel(const std::string & text)
   return false;
 }
 
+std::string fromQwerty(const std::string & text)
+{
+  static const std::string en = "qwertyuiop[]asdfghjkl;'zxcvbnm,.`QWERTYUIOP{}ASDFGHJKL:\"ZXCVBNM<>~";
+  static const std::u32string ru =
+    U"йцукенгшщзхъфывапролджэячсмитьбюёЙЦУКЕНГШЩЗХЪФЫВАПРОЛДЖЭЯЧСМИТЬБЮЁ";
+  std::u32string out;
+  for (char c : text) {
+    const auto p = en.find(c);
+    out += p == std::string::npos ? static_cast<char32_t>(static_cast<unsigned char>(c)) : ru[p];
+  }
+  return encode(out);
+}
+
 bool isQuestion(const std::string & text)
 {
   if (text.find('?') != std::string::npos) {

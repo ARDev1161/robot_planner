@@ -40,5 +40,7 @@ bool isCancel(const std::string & text);
 // A question rather than a command: "?" or a leading question word (сколько, где, what...),
 // e.g. "сколько заряда в батарее" is not a request to go somewhere.
 bool isQuestion(const std::string & text);
+// Text typed with the English keyboard layout read as Russian: "f rfrbt" -> "а какие".
+std::string fromQwerty(const std::string & text);
 
 }  // namespace robot_planner::nl
