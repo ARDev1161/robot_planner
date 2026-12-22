@@ -1,5 +1,5 @@
 {
- "_comment": "nl_goal_node: object names the operator uses, ASCII labels for the model (optional, transliterated from names otherwise), map types to domain types, few-shot examples ($robot = the robot object). objects = fallback when pddl_aggregator is not running.",
+ "_comment": "nl_goal_node: object names the operator uses, ASCII labels for the model (optional, transliterated from names otherwise), map types to domain types, few-shot examples ($robot = the robot; $loc1/$loc2/$person1/$person2 = objects of the current world, examples whose objects or predicates are missing are skipped). objects = fallback when pddl_aggregator is not running.",
  "type_map": {
   "room": "location",
   "zone": "location"
@@ -46,56 +46,36 @@
  },
  "examples": [
   [
-   "Едь в офис",
-   "(and (at $robot office))"
+   "Едь в $loc1",
+   "(and (at $robot $loc1))"
   ],
   [
-   "Отправляйся в лабораторию",
-   "(and (at $robot lab))"
+   "Посети $loc1 и $loc2",
+   "(and (visited $loc1) (visited $loc2))"
   ],
   [
-   "Вернись на зарядку",
-   "(and (at $robot charger))"
-  ],
-  [
-   "Расскажи анекдот",
-   "NONE"
-  ],
-  [
-   "Посети кухню и офис",
-   "(and (visited kitchen) (visited office))"
-  ],
-  [
-   "Осмотри лабораторию",
-   "(and (visited lab))"
-  ],
-  [
-   "Найди Ивана",
-   "(and (found $robot ivan))"
-  ],
-  [
-   "Разыщи Марию и Ивана",
-   "(and (found $robot maria) (found $robot ivan))"
-  ],
-  [
-   "Сопровождай Ивана",
-   "(and (following $robot ivan))"
-  ],
-  [
-   "Который час?",
-   "NONE"
-  ],
-  [
-   "Следуй за Марией",
-   "(and (following $robot maria))"
+   "Проверь $loc1, потом езжай в $loc2",
+   "(and (visited $loc1) (at $robot $loc2))"
   ],
   [
    "Наблюдай за обстановкой",
    "(and (video_active $robot))"
   ],
   [
-   "Проверь кухню, потом езжай в офис",
-   "(and (visited kitchen) (at $robot office))"
+   "Расскажи анекдот",
+   "NONE"
+  ],
+  [
+   "Который час?",
+   "NONE"
+  ],
+  [
+   "Найди $person1",
+   "(and (found $robot $person1))"
+  ],
+  [
+   "Следуй за $person1",
+   "(and (following $robot $person1))"
   ]
  ]
 }

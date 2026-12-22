@@ -9,10 +9,17 @@ std::string formatChat(const std::vector<ChatMessage> & messages, const std::str
 {
   std::string out;
   if (tmpl == "qwen3" || tmpl == "chatml") {
-    for (const auto & m : messages) {
+    std::size_t last_user = messages.size();
+    for (std::size_t i = 0; i < messages.size(); ++i) {
+      if (messages[i].role == "user") {
+        last_user = i;
+      }
+    }
+    for (std::size_t i = 0; i < messages.size(); ++i) {
+      const auto & m = messages[i];
       std::string content = m.content;
-      if (tmpl == "qwen3" && m.role == "user") {
-        content += " /no_think";
+      if (tmpl == "qwen3" && i == last_user) {
+        content += " /no_think";  // once is enough (the empty think block follows anyway)
       }
       out += "<|im_start|>" + m.role + "\n" + content + "<|im_end|>\n";
     }
