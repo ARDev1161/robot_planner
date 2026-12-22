@@ -481,3 +481,19 @@ TEST(Translator, ExamplesFollowTheWorld)
   const auto prompt = formatChat(llm.prompts.back(), "qwen3");
   EXPECT_EQ(prompt.find("/no_think"), prompt.rfind("/no_think"));
 }
+
+TEST(Translator, NumberedZones)
+{
+  FakeLlm llm;
+  auto s = spec();
+  ObjectList world = {{"robot", "robot"}, {"zone_5", "location"}, {"zone_9", "location"}};
+  Translator tr(llm.fn(), kDomain, world, s);
+  tr.setExtraNames({{"zone_9", {"entrance"}}});
+  tr.setObjects(world);
+  EXPECT_EQ(tr.mentionedObjects("Езжай в zone 5"), std::vector<std::string>{"zone_5"});
+  EXPECT_TRUE(tr.mentionedObjects("Езжай в zone").empty());  // which one? ask
+  EXPECT_EQ(tr.mentionedObjects("Езжай в entrance"), std::vector<std::string>{"zone_9"});
+  // A goal on another zone than the one named is not accepted silently.
+  llm.outputs = {"(and (at robot entrance))"};
+  EXPECT_EQ(tr.translate("Езжай в zone 5").kind, "ask");
+}

@@ -375,6 +375,34 @@ std::pair<std::vector<std::string>, std::map<std::size_t, std::string>> Translat
     st.push_back(stem(w));
   }
   std::map<std::size_t, std::string> found;
+  // Numbers are not words ("zone 5"): a name whose words several objects share (zone_5,
+  // zone_9 -> "zone") counts only when its number is in the text too.
+  std::set<std::string> numbers;
+  for (std::size_t i = 0; i < text.size(); ) {
+    if (std::isdigit(static_cast<unsigned char>(text[i]))) {
+      std::size_t j = i;
+      while (j < text.size() && std::isdigit(static_cast<unsigned char>(text[j]))) {
+        ++j;
+      }
+      numbers.insert(text.substr(i, j - i));
+      i = j;
+    } else {
+      ++i;
+    }
+  }
+  auto key = [](const std::string & name) {
+      std::string k;
+      for (const auto & w : words(name)) {
+        k += stem(w) + " ";
+      }
+      return k;
+    };
+  std::map<std::string, std::set<std::string>> owners;  // stemmed name words -> objects
+  for (const auto & [o, t] : ids_) {
+    for (const auto & name : allNames(o)) {
+      owners[key(name)].insert(o);
+    }
+  }
   for (const auto & [o, t] : ids_) {
     for (const auto & name : allNames(o)) {
       std::vector<std::string> ns;
@@ -385,6 +413,19 @@ std::pair<std::vector<std::string>, std::map<std::size_t, std::string>> Translat
       }
       if (ns.empty()) {
         continue;
+      }
+      if (owners[key(name)].size() > 1) {
+        std::string digits;
+        for (char ch : name) {
+          if (std::isdigit(static_cast<unsigned char>(ch))) {
+            digits += ch;
+          } else if (!digits.empty()) {
+            break;
+          }
+        }
+        if (digits.empty() || !numbers.count(digits)) {
+          continue;  // ambiguous without its number
+        }
       }
       std::vector<std::size_t> hits;
       for (const auto & n : ns) {
