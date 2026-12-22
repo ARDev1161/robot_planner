@@ -30,6 +30,7 @@ struct Domain
   // Argument positions (1-based) that identify a single value: some action deletes
   // (p ..a.. x) and adds (p ..a.. y), so goals (p a x) and (p a y) cannot hold together.
   std::map<std::string, std::vector<std::size_t>> functional;
+  std::vector<std::string> actions;                             // action names, in order
 
   bool isSubtype(std::string type, const std::string & parent) const;
 };

@@ -240,6 +240,9 @@ Domain parseDomain(const std::string & text)
     if (node.head() != ":action" && node.head() != ":durative-action") {
       continue;
     }
+    if (node.items.size() > 1 && !node.items[1].list) {
+      d.actions.push_back(node.items[1].atom);
+    }
     for (std::size_t i = 0; i + 1 < node.items.size(); ++i) {
       if (node.items[i].list || node.items[i].atom != ":effect") {
         continue;

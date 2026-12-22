@@ -42,8 +42,11 @@ public:
   Generation generate(const std::vector<ChatMessage> & messages, const std::string & grammar,
                       int max_tokens) override
   {
-    nlohmann::json body = {{"grammar", grammar}, {"max_tokens", max_tokens}, {"temperature", 0.0},
+    nlohmann::json body = {{"max_tokens", max_tokens}, {"temperature", 0.0},
       {"top_k", 1}, {"stream", false}, {"messages", nlohmann::json::array()}};
+    if (!grammar.empty()) {
+      body["grammar"] = grammar;
+    }
     for (const auto & m : messages) {
       body["messages"].push_back({{"role", m.role}, {"content", m.content}});
     }

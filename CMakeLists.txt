@@ -11,6 +11,7 @@ find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
+find_package(sensor_msgs REQUIRED)
 find_package(ament_index_cpp REQUIRED)
 find_package(yaml-cpp REQUIRED)
 find_package(nlohmann_json REQUIRED)
@@ -227,6 +228,7 @@ add_library(robot_planner_nl SHARED
   src/nl/pddl.cpp
   src/nl/llm_types.cpp
   src/nl/translator.cpp
+  src/nl/talk.cpp
   src/problem_merge.cpp
   src/zones.cpp
 )
@@ -243,7 +245,7 @@ pluginlib_export_plugin_description_file(robot_planner nl_backends.xml)
 
 add_executable(nl_goal_node src/nl/nl_goal_node.cpp)
 target_link_libraries(nl_goal_node robot_planner_nl)
-ament_target_dependencies(nl_goal_node rclcpp std_msgs std_srvs pluginlib ament_index_cpp)
+ament_target_dependencies(nl_goal_node rclcpp std_msgs std_srvs sensor_msgs pluginlib ament_index_cpp)
 
 install(TARGETS robot_planner_nl robot_planner_llama_cpp_backend
   EXPORT export_robot_planner_nl

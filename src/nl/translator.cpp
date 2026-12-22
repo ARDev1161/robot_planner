@@ -111,6 +111,16 @@ NlSpec NlSpec::fromJson(const nlohmann::json & j)
       s.examples.emplace_back(e.at(0).get<std::string>(), e.at(1).get<std::string>());
     }
   }
+  if (j.contains("predicates")) {
+    for (auto & [k, v] : j["predicates"].items()) {
+      s.predicates[toLower(k)] = v.get<std::string>();
+    }
+  }
+  if (j.contains("actions")) {
+    for (auto & [k, v] : j["actions"].items()) {
+      s.actions[k] = v.get<std::string>();
+    }
+  }
   return s;
 }
 
@@ -268,6 +278,34 @@ std::vector<std::string> Translator::allNames(const std::string & o) const
   out.push_back(label_.at(o));
   out.push_back(o);
   return out;
+}
+
+std::vector<std::string> Translator::namesOfType(const std::string & type) const
+{
+  std::vector<std::string> out;
+  for (const auto & [o, t] : ids_) {
+    if (domain_.isSubtype(t, type)) {
+      out.push_back(displayName(o));
+    }
+  }
+  return out;
+}
+
+std::vector<std::string> Translator::mentionedObjects(const std::string & text) const
+{
+  std::vector<std::string> out;
+  for (const auto & [i, o] : mentions(text).second) {
+    if (std::find(out.begin(), out.end(), o) == out.end()) {
+      out.push_back(o);
+    }
+  }
+  return out;
+}
+
+std::string Translator::typeOf(const std::string & o) const
+{
+  auto it = type_of_.find(o);
+  return it == type_of_.end() ? std::string() : it->second;
 }
 
 std::string Translator::displayName(const std::string & o) const
@@ -548,6 +586,12 @@ std::pair<std::string, Result> Conversation::command(const std::string & cmd)
     return {tr_.message("ok"), r};
   }
   if (r.kind == "none") {
+    if (other_) {
+      auto reply = other_(cmd);
+      if (!reply.empty()) {
+        return {reply, r};
+      }
+    }
     return {tr_.message("none"), r};
   }
   return {tr_.message("invalid"), r};
