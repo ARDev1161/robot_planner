@@ -237,6 +237,11 @@ std::optional<std::string> factAnswer(const std::string & text, const RobotFacts
   {
     return placesText(facts, r);
   }
+  // "какая задача сейчас" -> current task; "какие задачи ты выполняешь", "задача" -> abilities.
+  if (anyPrefix(ws, {"задач", "task"})) {
+    return has(ws, "сейчас") || has(ws, "now") || anyPrefix(ws, {"текущ", "current"}) ?
+           taskText(facts, r) : abilitiesText(facts, r);
+  }
   if (anyPrefix(ws, {"умеешь", "можешь", "умеете", "можете", "способен", "команд"}) ||
     (has(ws, "can") && has(ws, "you")))
   {

@@ -226,6 +226,9 @@ TEST(Talk, FactAnswers)
     "Я умею ездить в места на карте, искать людей и предметы. Места на карте: кухня, холл. "
     "Например: «Поезжай в кухня».");
   EXPECT_EQ(*factAnswer("какие зоны есть", f, "ru"), "Места на карте: кухня, холл.");
+  EXPECT_EQ(factAnswer("а какая задача для тебя", f, "ru")->substr(0, 11), "Я умею");
+  EXPECT_EQ(factAnswer("задача", f, "ru")->substr(0, 11), "Я умею");
+  EXPECT_EQ(*factAnswer("какая задача сейчас?", f, "ru"), "Сейчас ничего не делаю.");
   EXPECT_EQ(*factAnswer("что делаешь?", f, "ru"), "Сейчас ничего не делаю.");
   f.task = "planned: move";
   f.task_active = true;
