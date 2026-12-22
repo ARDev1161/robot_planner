@@ -328,9 +328,13 @@ private:
     f.abilities = describeActions(translator_->domain().actions, translator_->spec().actions, language_);
     f.places = translator_->namesOfType("location");
     // Everything the planner's problem knows: where the robot is, people, visited zones...
-    const auto name = [this](const std::string & o) {return translator_->displayName(o);};
-    const auto & predicates = translator_->spec().predicates;
     std::set<std::string> robots;
+    // The robot itself reads "робот"/"robot" (its object id is often just "robot1").
+    const auto name = [this, &robots](const std::string & o) {
+        return robots.count(o) ? std::string(language_ == "en" ? "robot" : "робот") :
+               translator_->displayName(o);
+      };
+    const auto & predicates = translator_->spec().predicates;
     std::vector<Fact> init;
     if (auto problem = callTrigger(problem_cli_, 1.0)) {
       for (const auto & [o, t] : parseProblemObjects(*problem)) {
