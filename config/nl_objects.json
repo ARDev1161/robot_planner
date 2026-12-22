@@ -58,6 +58,10 @@
    "(and (visited $loc1) (at $robot $loc2))"
   ],
   [
+   "Осмотри $loc1",
+   "(and (visited $loc1))"
+  ],
+  [
    "Наблюдай за обстановкой",
    "(and (video_active $robot))"
   ],
