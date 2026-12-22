@@ -456,14 +456,19 @@ Result Translator::translate(const std::string & cmd)
       };
     const auto where = std::find_if(ws.begin(), ws.end(), [&](const std::string & w) {
         return w == "где" || w == "where" ||
-               starts(w, {"сосед", "рядом", "граничит", "примыка", "смежн", "near", "adjacent", "neighbo"});
+               starts(w, {"сосед", "рядом", "граничит", "примыка", "смежн", "соприкаса", "near", "adjacent",
+          "neighbo"});
       });
-    if (where != ws.end() && found.empty()) {
+    const bool about_self = std::any_of(ws.begin(), ws.end(), [](const std::string & w) {
+        return w == "ты" || w == "вы" || w == "тобой" || w == "тебя" || w == "you" || w == "находишься";
+      });
+    if (where != ws.end() && found.empty() && !about_self) {
       const auto at = static_cast<std::size_t>(where - ws.begin());
       std::vector<std::size_t> after;
       for (auto i : cand) {
-        if (i > at && ws[i] != "ты" && ws[i] != "вы" && ws[i] != "you" && ws[i] != "находишься" &&
-          !starts(ws[i], {"зон", "мест", "комнат", "помещен", "zone", "place", "room"}))
+        if (i > at && !isQuestion(ws[i]) &&
+          !starts(ws[i], {"зон", "мест", "комнат", "помещен", "zone", "place", "room", "сосед", "рядом",
+            "граничит", "примыка", "смежн", "соприкаса", "near", "adjacent", "neighbo", "наход", "есть"}))
         {
           after.push_back(i);
         }

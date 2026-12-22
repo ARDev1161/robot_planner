@@ -387,3 +387,23 @@ TEST(Talk, ClockPreviewHistory)
   EXPECT_EQ(r2.kind, "preview");
   EXPECT_EQ(rep2, "Понял: «переговорку» — это офис. PDDL: (and (at robot1 office)) (не выполняю)");
 }
+
+TEST(Talk, CompoundSelfQuestion)
+{
+  RobotFacts f;
+  f.place = "other";
+  f.place_neighbors = {"corridor", "wc"};
+  EXPECT_EQ(*factAnswer("где ты находишься и какие зоны соседние", f, "ru"),
+    "Я в зоне «other». Рядом с «other»: corridor, wc.");
+  EXPECT_EQ(*factAnswer("какие зоны рядом с тобой", f, "ru"), "Рядом с «other»: corridor, wc.");
+
+  FakeLlm llm;
+  auto s = spec();
+  Translator tr(llm.fn(), kDomain, s.objects, s);
+  Conversation c(tr);
+  c.setOtherHandler([&](const std::string &, bool) {return std::string("facts");});
+  llm.outputs = {"NONE"};
+  EXPECT_EQ(c.handle("где ты находишься и какие зоны соседние").first, "facts");  // no "Что значит"
+  llm.outputs = {"NONE"};
+  EXPECT_EQ(c.handle("какие зоны соприкасаются с переговоркой?").first, "Что значит «с переговоркой»?");
+}
