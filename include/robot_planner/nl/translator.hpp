@@ -82,6 +82,7 @@ public:
   std::string message(const std::string & key) const;
   const std::map<std::string, std::vector<std::string>> & learned() const {return learned_;}
   const Domain & domain() const {return domain_;}
+  const std::string & language() const {return language_;}
   const NlSpec & spec() const {return spec_;}
   // Names of the current objects of the given domain type (and its subtypes).
   std::vector<std::string> namesOfType(const std::string & type) const;
@@ -139,6 +140,8 @@ public:
 
 private:
   std::pair<std::string, Result> command(const std::string & cmd);
+  // "wc это туалеты", "туалет — это wc": learn the unknown word for the named object.
+  std::optional<std::pair<std::string, Result>> teach(const std::string & text);
 
   Translator & tr_;
   std::optional<Result> pending_;

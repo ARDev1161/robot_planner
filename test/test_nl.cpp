@@ -240,6 +240,7 @@ TEST(Talk, FactAnswers)
   f.mentioned = {{"Мария", {"Мария в зоне «холл»"}}, {"Иван", {}}};
   EXPECT_EQ(*factAnswer("Где Мария и Иван?", f, "ru"),
     "Мария в зоне «холл». Про «Иван» я ничего не знаю.");
+  f.mentioned.clear();  // the node fills it from the phrase itself
   EXPECT_FALSE(factAnswer("привет", f, "ru"));
   EXPECT_FALSE(factAnswer("как дела?", f, "ru"));
   EXPECT_EQ(factAnswer("What can you do?", f, "en")->substr(0, 6), "I can ");
@@ -298,4 +299,40 @@ TEST(Talk, ConversationOtherHandler)
   EXPECT_TRUE(tr.learned().empty());  // "переговорка" was not learned as the charger
   EXPECT_EQ(tr.mentionedObjects("Где Мария?"), std::vector<std::string>{"maria"});
   EXPECT_EQ(tr.typeOf("maria"), "person");
+}
+
+TEST(Talk, LayoutTeachAndUnknownPlace)
+{
+  EXPECT_EQ(fromQwerty("f rfrbt pjys tcnm to`"), "а какие зоны есть ещё");
+  FakeLlm llm;
+  auto s = spec();
+  Translator tr(llm.fn(), kDomain, s.objects, s);
+  Conversation c(tr);
+  std::vector<std::string> asked;
+  c.setOtherHandler([&](const std::string & t, bool) {asked.push_back(t); return std::string("ok");});
+
+  // English-layout Russian is read as Russian.
+  llm.outputs = {"NONE"};
+  c.handle("f rfrbt pjys tcnm to`");
+  ASSERT_EQ(asked.size(), 1u);
+  EXPECT_EQ(asked[0], "а какие зоны есть ещё");
+
+  // "X это Y" teaches a word; the next command is grounded without a question.
+  auto [rep, r] = c.handle("холл это фойе");
+  EXPECT_EQ(r.kind, "learned");
+  EXPECT_EQ(rep, "Понял: «фойе» — это холл.");
+  llm.outputs = {"(and (at robot holl))"};
+  EXPECT_EQ(c.handle("Поезжай в фойе").second.kind, "goal");
+
+  // "где <unknown>?" asks what it is, then answers the question.
+  llm.outputs = {"NONE"};
+  EXPECT_EQ(c.handle("знаешь где столовая?").first, "Что значит «столовая»?");
+  llm.outputs = {"NONE"};
+  auto [rep2, r2] = c.handle("кухня");
+  EXPECT_EQ(rep2, "Понял: «столовая» — это кухня. ok");
+  EXPECT_EQ(asked.back(), "знаешь где столовая?");
+
+  RobotFacts f;
+  f.mentioned = {{"wc", {"«wc» — место на карте"}}};
+  EXPECT_EQ(*factAnswer("ну зона wc", f, "ru"), "«wc» — место на карте.");
 }

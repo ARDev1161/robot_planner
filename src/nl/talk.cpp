@@ -219,10 +219,15 @@ std::optional<std::string> factAnswer(const std::string & text, const RobotFacts
   {
     return placeText(facts, r);
   }
-  // Where is / what about a named object: its facts from the planning problem.
+  // Where is / what about a named object: its facts from the planning problem. Also for a
+  // bare mention ("ну зона wc"), which would otherwise go to the model.
+  std::size_t content = 0;
+  for (const auto & w : ws) {
+    content += !isStopWord(w) && w != "ну" && w != "зона" && w != "зону" && w != "zone";
+  }
   if (!facts.mentioned.empty() &&
     (has(ws, "где") || has(ws, "where") || has(ws, "про") || has(ws, "about") ||
-    anyPrefix(ws, {"знаешь", "известн", "know"})))
+    anyPrefix(ws, {"знаешь", "известн", "know"}) || content <= facts.mentioned.size() + 1))
   {
     return aboutText(facts, r);
   }
