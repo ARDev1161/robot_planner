@@ -109,17 +109,41 @@ std::string abilitiesText(const RobotFacts & f, bool r)
 
 std::string knowledgeText(const RobotFacts & f, bool r)
 {
-  if (f.world.empty()) {
+  // Everything the planning model holds: the map (zones, passages), the robot, other facts.
+  std::vector<std::string> parts;
+  if (!f.places.empty()) {
+    const auto n = f.places.size();
+    const char * zones = (n % 10 == 1 && n % 100 != 11) ? " зона: " :
+      (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14)) ? " зоны: " : " зон: ";
+    parts.push_back((r ? "на карте " + std::to_string(n) + zones :
+      std::to_string(f.places.size()) + " zones on the map: ") + join(f.places, ", "));
+  }
+  if (f.place) {
+    parts.push_back((r ? "я в зоне «" : "I am in \"") + *f.place + (r ? "»" : "\""));
+  }
+  if (!f.links.empty()) {
+    parts.push_back((r ? "проходы: " : "passages: ") + join(f.links, ", "));
+  }
+  std::vector<std::string> other;
+  for (const auto & w : f.world) {
+    if (!f.place || w.find("«" + *f.place + "»") == std::string::npos || w.find(r ? "робот" : "robot") != 0) {
+      other.push_back(w);
+    }
+  }
+  if (!other.empty()) {
+    const std::size_t n = std::min<std::size_t>(other.size(), 10);
+    std::string o = join(std::vector<std::string>(other.begin(), other.begin() + static_cast<long>(n)), "; ");
+    if (other.size() > n) {
+      o += (r ? " и ещё " : " and ") + std::to_string(other.size() - n) + (r ? " фактов" : " more facts");
+    }
+    parts.push_back(o);
+  }
+  if (parts.empty()) {
     return r ? "Об обстановке я пока ничего не знаю." : "I don't know anything about the surroundings yet.";
   }
-  const std::size_t n = std::min<std::size_t>(f.world.size(), 12);
-  std::vector<std::string> head(f.world.begin(), f.world.begin() + static_cast<long>(n));
-  std::string s = (r ? "Я знаю: " : "I know: ") + join(head, "; ");
-  if (f.world.size() > n) {
-    s += r ? " и ещё " + std::to_string(f.world.size() - n) + "." : " and " +
-      std::to_string(f.world.size() - n) + " more.";
-  } else {
-    s += ".";
+  std::string s = (r ? "Я знаю: " : "I know: ") + join(parts, "; ") + ".";
+  if (f.links.empty() && f.world.size() <= 1) {
+    s += r ? " Людей и предметов на карте пока нет." : " No people or things are on the map yet.";
   }
   return s;
 }
@@ -362,6 +386,30 @@ std::string cleanReply(const std::string & raw, std::size_t max_bytes, int max_s
     if (c == '\n' || c == '\r' || c == '\t') {
       c = ' ';
     }
+  }
+  // Drop sentences the model repeats ("42 — это число... 42 — это число...").
+  {
+    std::string out, sentence;
+    std::vector<std::string> seen;
+    auto flush = [&]() {
+        const auto b = sentence.find_first_not_of(' ');
+        if (b != std::string::npos) {
+          std::string key = toLower(sentence.substr(b));
+          if (std::find(seen.begin(), seen.end(), key) == seen.end()) {
+            seen.push_back(key);
+            out += sentence;
+          }
+        }
+        sentence.clear();
+      };
+    for (std::size_t i = 0; i < s.size(); ++i) {
+      sentence += s[i];
+      if ((s[i] == '.' || s[i] == '!' || s[i] == '?') && (i + 1 == s.size() || s[i + 1] == ' ')) {
+        flush();
+      }
+    }
+    flush();
+    s = out;
   }
   // At most max_sentences sentences.
   int sentences = 0;

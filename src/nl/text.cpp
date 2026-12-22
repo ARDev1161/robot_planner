@@ -254,6 +254,58 @@ std::string fromQwerty(const std::string & text)
   return encode(out);
 }
 
+std::u32string decodeU(const std::string & w) {return decode(w);}
+
+bool hasActionVerb(const std::string & text)
+{
+  static const char * stems[] = {"поезж", "езжа", "езжай", "съезд", "съезжа", "заед", "заезж", "доед", "доезж",
+    "подъед", "подъезж", "отъед", "переед", "выезж", "выед", "едь", "иди", "сход", "дойди", "доберись",
+    "добер", "направ", "отправ", "верни", "возвра", "двигай", "кати", "кат", "отвез", "привез", "перевез",
+    "принес", "принеси", "отнес", "отнеси", "достав", "найди", "ищи", "поищ", "проверь", "объезд",
+    "объехать", "посети", "патрул", "следуй", "жди", "подожди", "встань", "стой", "остановись", "сгоняй",
+    "смотай", "go", "drive", "head", "move", "return", "bring", "take", "fetch", "visit", "find", "patrol",
+    "follow", "wait", "stop", "park", "come"};
+  const auto ws = words(text);
+  for (const auto & w : ws) {
+    for (const char * s : stems) {
+      if (w.rfind(s, 0) == 0) {
+        return true;
+      }
+    }
+  }
+  // Imperative among the first words: -й/-йте, -и/-ите, -ь/-ьте ("сфотографируй", "включи").
+  static const std::set<std::string> talk = {"скажи", "расскажи", "ответь", "объясни", "покажи", "назови",
+    "напомни", "подскажи", "посчитай", "пошути", "спой", "переведи", "опиши", "перечисли", "повтори",
+    "tell", "say", "explain", "show", "describe", "list", "repeat"};
+  static const std::set<std::string> not_verbs = {"и", "ли", "или", "мой", "твой", "свой", "какой", "такой",
+    "другой", "который", "чей", "мои", "твои", "свои", "ты", "вы", "они", "привет", "пожалуйста", "эти",
+    "те", "все", "мне", "тебе", "себе", "день", "очень", "есть", "нет", "уже", "ещё", "еще", "здесь",
+    "сейчас", "теперь", "потом", "опять", "ну", "а", "кстати"};
+  auto u = [](const std::string & w) {return decodeU(w);};
+  std::size_t checked = 0;
+  for (const auto & w : ws) {
+    if (w == "ну" || w == "а" || w == "пожалуйста" || w == "так" || w == "давай") {
+      continue;  // fillers before the verb
+    }
+    if (++checked > 1) {  // the imperative opens the command
+      break;
+    }
+    if (talk.count(w) || not_verbs.count(w) || charCount(w) < 4) {
+      continue;
+    }
+    const auto s = u(w);
+    const auto ends = [&](const std::u32string & e) {
+        return s.size() > e.size() && s.compare(s.size() - e.size(), e.size(), e) == 0;
+      };
+    if (ends(U"й") || ends(U"йте") || ends(U"ите") || ends(U"ьте") || ends(U"ь") ||
+      (ends(U"и") && !ends(U"ии") && !ends(U"ки") && !ends(U"ги")))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool isQuestion(const std::string & text)
 {
   if (text.find('?') != std::string::npos) {

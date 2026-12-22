@@ -27,6 +27,7 @@ struct RobotFacts
   std::optional<bool> charging;
   std::optional<std::string> place;         // name of the zone the robot is in
   std::vector<std::string> place_neighbors; // names of the zones next to it (map connectivity)
+  std::vector<std::string> links;           // "corridor — wc": zones joined by a passage
   std::string task;                         // last planner status, e.g. "planned: move"
   bool task_active = false;                 // a goal is in flight
   std::vector<std::string> abilities;       // human phrases, see describeActions

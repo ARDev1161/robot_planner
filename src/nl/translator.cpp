@@ -441,7 +441,8 @@ Result Translator::translate(const std::string & cmd)
         moving.push_back(i);
       }
     }
-    if (!moving.empty() && !isQuestion(cmd)) {
+    // ...but only in a command ("42 это ответ на главный вопрос" sends nobody anywhere).
+    if (!moving.empty() && !isQuestion(cmd) && hasActionVerb(cmd)) {
       return ask(moving, "NONE");
     }
     // "знаешь где туалеты?", "что рядом с туалетами?": the place asked about is unknown ->
@@ -668,6 +669,10 @@ std::pair<std::string, Result> Conversation::handle(const std::string & raw)
     // A question instead of an explanation ("а сколько заряда?"): drop the pending
     // command and handle the question, so its words are never learned as a synonym.
     if (isQuestion(text) && !isCancel(text)) {
+      return command(text);
+    }
+    // A long message is not an explanation of one word: treat it as a new message.
+    if (words(text).size() > 8 && !isCancel(text)) {
       return command(text);
     }
     if (auto taught = teach(text)) {  // explained with "X это Y": learn, then run the command

@@ -413,6 +413,18 @@ private:
     if (auto it = next.find(place_id); it != next.end()) {
       f.place_neighbors = it->second;
     }
+    {
+      std::set<std::pair<std::string, std::string>> pairs;
+      for (const auto & [a, ns] : next) {
+        for (const auto & n : ns) {
+          const auto an = name(a);
+          pairs.insert(an < n ? std::make_pair(an, n) : std::make_pair(n, an));
+        }
+      }
+      for (const auto & [a, b] : pairs) {
+        f.links.push_back(a + " — " + b);
+      }
+    }
     for (const auto & o : translator_->mentionedObjects(text)) {
       if (robots.count(o) || translator_->typeOf(o) == "robot") {
         continue;
