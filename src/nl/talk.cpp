@@ -232,69 +232,83 @@ std::optional<std::string> factAnswer(const std::string & text, const RobotFacts
   for (const auto & w : ws) {
     content_words += !isStopWord(w) && w != "ну" && w != "а" && w != "ты" && w != "у" && w != "тебя";
   }
+  // Several questions in one phrase ("где ты и какие зоны рядом?") get several answers.
+  std::vector<std::string> parts;
   // Clock: "сколько время?", "который час", "какое сегодня число?", "дата какая".
   if (!facts.time.empty() && (anyPrefix(ws, {"врем", "час"}) || has(ws, "time")) &&
     (has(ws, "сколько") || has(ws, "который") || has(ws, "какое") || has(ws, "what") || content_words <= 2))
   {
-    return (r ? "Сейчас " : "It is ") + facts.time + ".";
+    parts.push_back((r ? "Сейчас " : "It is ") + facts.time + ".");
   }
   if (!facts.date.empty() && (anyPrefix(ws, {"числ", "дата", "дату", "date"}) ||
     (has(ws, "сегодня") && anyPrefix(ws, {"день", "какой", "какое"})) || (has(ws, "today") && has(ws, "what"))))
   {
-    return (r ? "Сегодня " : "Today is ") + facts.date + ".";
-  }
-  // "какие соседние с туалетами зоны?", "что рядом с кухней": map connectivity.
-  if (!facts.mentioned.empty() &&
-    anyPrefix(ws, {"сосед", "рядом", "граничит", "примыка", "смежн", "near", "next", "adjacent", "neighbo"}))
-  {
-    return neighborsText(facts, r);
+    parts.push_back((r ? "Сегодня " : "Today is ") + facts.date + ".");
   }
   if (anyPrefix(ws, {"заряд", "батаре", "аккум", "battery", "charge"})) {
-    return batteryText(facts, r);
+    parts.push_back(batteryText(facts, r));
   }
-  if ((has(ws, "где") && (has(ws, "ты") || has(ws, "вы"))) || (has(ws, "where") && has(ws, "you")) ||
-    anyPrefix(ws, {"находишь", "местоположен"}))
-  {
-    return placeText(facts, r);
+  const bool self_place = (has(ws, "где") && (has(ws, "ты") || has(ws, "вы"))) ||
+    (has(ws, "where") && has(ws, "you")) || anyPrefix(ws, {"находишь", "местоположен"});
+  if (self_place) {
+    parts.push_back(placeText(facts, r));
   }
-  // Where is / what about a named object: its facts from the planning problem. Also for a
-  // bare mention ("ну зона wc"), which would otherwise go to the model.
+  // "какие соседние с туалетами зоны?", "что рядом с кухней", "какие зоны рядом с тобой".
+  const bool near = anyPrefix(ws, {"сосед", "рядом", "граничит", "примыка", "смежн", "соприкаса", "near",
+      "next", "adjacent", "neighbo"});
+  if (near && !facts.mentioned.empty()) {
+    parts.push_back(neighborsText(facts, r));
+  } else if (near) {
+    if (!facts.place) {
+      parts.push_back(r ? "Не знаю, где я, поэтому не знаю и соседних зон." :
+        "I don't know where I am, so I don't know the neighbouring zones.");
+    } else if (facts.place_neighbors.empty()) {
+      parts.push_back((r ? "Не знаю соседей зоны «" : "I don't know what is next to \"") + *facts.place +
+        (r ? "»." : "\"."));
+    } else {
+      parts.push_back((r ? "Рядом с «" : "Next to \"") + *facts.place + (r ? "»: " : "\": ") +
+        join(facts.place_neighbors, ", ") + ".");
+    }
+  }
+  // Where is / what about a named object; also a bare mention ("ну зона wc").
   std::size_t content = 0;
   for (const auto & w : ws) {
     content += !isStopWord(w) && w != "ну" && w != "зона" && w != "зону" && w != "zone";
   }
-  if (!facts.mentioned.empty() &&
+  if (!near && !facts.mentioned.empty() &&
     (has(ws, "где") || has(ws, "where") || has(ws, "про") || has(ws, "about") ||
     anyPrefix(ws, {"знаешь", "известн", "know"}) || content <= facts.mentioned.size() + 1))
   {
-    return aboutText(facts, r);
-  }
-  if ((anyPrefix(ws, {"знаешь", "известн", "обстановк"}) && (has(ws, "что") || has(ws, "ты"))) ||
+    parts.push_back(aboutText(facts, r));
+  } else if ((anyPrefix(ws, {"знаешь", "известн", "обстановк"}) && (has(ws, "что") || has(ws, "ты"))) ||
     (has(ws, "what") && has(ws, "know")))
   {
-    return knowledgeText(facts, r);
-  }
-  if ((anyPrefix(ws, {"зон", "мест", "комнат", "помещен"}) &&
-    (anyPrefix(ws, {"как", "куда", "список", "знаешь", "есть", "перечисл", "назов"}))) ||
-    ((has(ws, "zones") || has(ws, "places") || has(ws, "rooms")) && (has(ws, "what") || has(ws, "which"))))
-  {
-    return placesText(facts, r);
-  }
-  // "какая задача сейчас" -> current task; "какие задачи ты выполняешь", "задача" -> abilities.
-  // Only short questions: "покажи pddl задачи поиска кружки" is about something else.
-  if (anyPrefix(ws, {"задач", "task"}) && content_words <= 3) {
-    return has(ws, "сейчас") || has(ws, "now") || anyPrefix(ws, {"текущ", "current"}) ?
-           taskText(facts, r) : abilitiesText(facts, r);
-  }
-  if (anyPrefix(ws, {"умеешь", "можешь", "умеете", "можете", "способен", "команд"}) ||
-    (has(ws, "can") && has(ws, "you")))
-  {
-    return abilitiesText(facts, r);
+    parts.push_back(knowledgeText(facts, r));
   }
   if ((has(ws, "что") && anyPrefix(ws, {"делаешь", "делаете"})) || anyPrefix(ws, {"занят", "статус"}) ||
     has(ws, "status") || (has(ws, "what") && has(ws, "doing")))
   {
-    return taskText(facts, r);
+    parts.push_back(taskText(facts, r));
+  }
+  // Broad questions only when nothing more specific matched.
+  if (parts.empty() && (anyPrefix(ws, {"зон", "мест", "комнат", "помещен"}) &&
+    (anyPrefix(ws, {"как", "куда", "список", "знаешь", "есть", "перечисл", "назов"}))) ||
+    (parts.empty() && (has(ws, "zones") || has(ws, "places") || has(ws, "rooms")) &&
+    (has(ws, "what") || has(ws, "which"))))
+  {
+    parts.push_back(placesText(facts, r));
+  }
+  if (parts.empty() && anyPrefix(ws, {"задач", "task"}) && content_words <= 3) {
+    parts.push_back(has(ws, "сейчас") || has(ws, "now") || anyPrefix(ws, {"текущ", "current"}) ?
+      taskText(facts, r) : abilitiesText(facts, r));
+  }
+  if (parts.empty() && (anyPrefix(ws, {"умеешь", "можешь", "умеете", "можете", "способен", "команд"}) ||
+    (has(ws, "can") && has(ws, "you"))))
+  {
+    parts.push_back(abilitiesText(facts, r));
+  }
+  if (!parts.empty()) {
+    return join(parts, " ");
   }
   return std::nullopt;
 }

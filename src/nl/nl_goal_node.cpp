@@ -370,6 +370,7 @@ private:
       };
     const auto & predicates = translator_->spec().predicates;
     std::vector<Fact> init;
+    std::string place_id;
     if (auto problem = callTrigger(problem_cli_, 1.0)) {
       for (const auto & [o, t] : parseProblemObjects(*problem)) {
         if (toLower(t) == "robot") {
@@ -381,6 +382,7 @@ private:
     for (const auto & fact : init) {
       if (fact.size() == 3 && fact[0] == "at" && robots.count(fact[1]) && !f.place) {
         f.place = name(fact[2]);
+        place_id = fact[2];
       }
       f.world.push_back(renderFact(fact, name, predicates, language_));
     }
@@ -407,6 +409,9 @@ private:
           RCLCPP_WARN(get_logger(), "bad map PDDL: %s", e.what());
         }
       }
+    }
+    if (auto it = next.find(place_id); it != next.end()) {
+      f.place_neighbors = it->second;
     }
     for (const auto & o : translator_->mentionedObjects(text)) {
       if (robots.count(o) || translator_->typeOf(o) == "robot") {
