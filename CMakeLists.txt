@@ -254,6 +254,10 @@ install(TARGETS robot_planner_nl robot_planner_llama_cpp_backend
   RUNTIME DESTINATION bin
 )
 install(TARGETS nl_goal_node DESTINATION lib/${PROJECT_NAME})
+
+# Training-data helper: the exact nl_goal prompt for a world + command (no ROS needed).
+add_executable(nl_prompt src/nl/nl_prompt_tool.cpp)
+target_link_libraries(nl_prompt robot_planner_nl)
 ament_export_targets(export_robot_planner_nl HAS_LIBRARY_TARGET)
 ament_export_dependencies(rclcpp pluginlib nlohmann_json)
 

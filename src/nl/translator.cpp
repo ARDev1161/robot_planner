@@ -354,6 +354,23 @@ std::vector<std::string> Translator::mentionedObjects(const std::string & text) 
   return out;
 }
 
+std::string Translator::modelGoal(const std::string & goal_ids) const
+{
+  const auto g = toModel(toLower(goal_ids));
+  const auto v = validate(g, domain_, lab_objects_, grammar_.goalPredicates);
+  if (!v.goal || *v.goal == "NONE") {
+    std::string why;
+    for (const auto & n : v.notes) {
+      why += (why.empty() ? "" : "; ") + n;
+    }
+    throw std::invalid_argument("goal not expressible: " + (why.empty() ? g : why));
+  }
+  if (toLower(*v.goal) != toLower(g)) {
+    throw std::invalid_argument("goal changes on validation: " + g + " -> " + *v.goal);
+  }
+  return g;  // labels as the grammar spells them (validation lower-cases)
+}
+
 std::string Translator::typeOf(const std::string & o) const
 {
   auto it = type_of_.find(o);
