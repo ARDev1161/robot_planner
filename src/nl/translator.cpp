@@ -226,9 +226,61 @@ void Translator::setObjects(const ObjectList & objects)
       break;
     }
   }
+  // Few-shot examples from the current world: $loc1/$loc2/$person1/$person2 take real objects
+  // (rotating, so different examples show different ones); an example that needs a missing
+  // object type or a predicate the grammar does not allow is left out, so the model never
+  // sees office/kitchen examples on a map without them.
   shots_.clear();
-  for (const auto & [q, g] : spec_.examples) {
-    shots_.emplace_back(q, toModel(replaceAll(g, "$robot", robot_label)));
+  std::vector<std::string> locs, people;
+  for (const auto & [o, t] : ids_) {
+    if (domain_.isSubtype(t, "location")) {
+      locs.push_back(o);
+    } else if (domain_.isSubtype(t, "person")) {
+      people.push_back(o);
+    }
+  }
+  const std::set<std::string> allowed(grammar_.goalPredicates.begin(), grammar_.goalPredicates.end());
+  std::size_t k = 0;
+  for (const auto & [q0, g0] : spec_.examples) {
+    std::string q = q0, g = replaceAll(g0, "$robot", robot_label);
+    bool ok = true;
+    auto fill = [&](const std::string & key, const std::vector<std::string> & pool, std::size_t shift) {
+        if (q.find(key) == std::string::npos && g.find(key) == std::string::npos) {
+          return;
+        }
+        if (pool.empty()) {
+          ok = false;
+          return;
+        }
+        const auto & o = pool[(k + shift) % pool.size()];
+        q = replaceAll(q, key, displayName(o));
+        g = replaceAll(g, key, label_.at(o));
+      };
+    fill("$loc1", locs, 0);
+    fill("$loc2", locs, 1);
+    fill("$person1", people, 0);
+    fill("$person2", people, 1);
+    if (!ok) {
+      continue;
+    }
+    if (g != "NONE") {
+      // Concrete examples (no placeholders) must use this world's objects and allowed predicates.
+      const auto model_goal = toModel(g);
+      mapTokens(model_goal, [&](const std::string & tok) {
+          if (tok == "and" || tok.empty()) {
+            return tok;
+          }
+          const bool known = allowed.count(tok) || lab_objects_.count(toLower(tok));
+          ok = ok && known;
+          return tok;
+        });
+      if (!ok) {
+        continue;
+      }
+      g = model_goal;
+    }
+    shots_.emplace_back(q, g);
+    ++k;
   }
 }
 
@@ -371,9 +423,8 @@ std::string Translator::annotate(const std::string & text) const
 std::string Translator::systemPrompt() const
 {
   std::string s =
-    "You convert an operator command (often Russian) into a PDDL goal for a task planner.\n"
-    "Decompose the command into every fact that must be true when the task is done.\n"
-    "Use only these goal predicates:\n";
+    "Translate the operator command (often Russian) into a PDDL goal: every fact that must "
+    "hold when the task is done.\nGoal predicates:\n";
   for (const auto & name : grammar_.goalPredicates) {
     std::vector<std::string> params;
     for (const auto & p : domain_.predicates.at(name)) {
@@ -385,13 +436,18 @@ std::string Translator::systemPrompt() const
     }
     s += "\n";
   }
-  s += "Objects (also called):\n";
+  s += "Objects (other names):\n";
   for (const auto & [o, t] : ids_) {
-    const auto n = knownNames(o);
+    // Names that only repeat the label ("small hall" for small_hall) are left out.
+    std::vector<std::string> n;
+    for (const auto & name : knownNames(o)) {
+      if (toLower(translit(name)) != toLower(label_.at(o))) {
+        n.push_back(name);
+      }
+    }
     s += label_.at(o) + " - " + t + (n.empty() ? "" : " (" + join(n, ", ") + ")") + "\n";
   }
-  s += "Words marked [=x] in the command refer to object x.\n";
-  s += "Answer with one line: (and <facts>) or NONE if it is not a task for the robot.";
+  s += "Words marked [=x] refer to object x. Answer (and <facts>), or NONE if it is not a task.";
   return s;
 }
 

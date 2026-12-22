@@ -110,7 +110,11 @@ TEST(Translator, AnnotateAndLabels)
   EXPECT_EQ(tr.label("maria"), "Mariya");
   EXPECT_EQ(tr.label("hall"), "holl");
   EXPECT_EQ(tr.annotate("Найди Марию и Ивана"), "Найди Марию [=Mariya] и Ивана [=Ivan]");
-  EXPECT_NE(tr.systemPrompt().find("zaryadka - location (зарядка)"), std::string::npos);
+  // A name that only repeats its label (зарядка -> zaryadka) is not listed again.
+  EXPECT_NE(tr.systemPrompt().find("zaryadka - location\n"), std::string::npos);
+  tr.learn("база", "charger");
+  tr.setObjects(s.objects);
+  EXPECT_NE(tr.systemPrompt().find("zaryadka - location (база)"), std::string::npos);
 }
 
 TEST(Translator, AskLearnAndReuse)
@@ -127,8 +131,9 @@ TEST(Translator, AskLearnAndReuse)
   EXPECT_EQ(r1.kind, "ask");
   EXPECT_EQ(q, "Что значит «на базу»?");
   EXPECT_TRUE(c.pending());
-  // the model saw the few-shot turns and the robot label
-  EXPECT_EQ(llm.prompts.back()[2].content, "(and (at robot ofis))");
+  // the model saw few-shot turns built from this world's objects and the robot label
+  EXPECT_EQ(llm.prompts.back()[1].content.rfind("Command: Едь в ", 0), 0u);
+  EXPECT_EQ(llm.prompts.back()[2].content.rfind("(and (at robot ", 0), 0u);
 
   llm.outputs = {"(and (at robot zaryadka))"};
   auto [a, r2] = c.handle("это зарядная станция");  // resolved by words, one LLM call for the command
@@ -450,4 +455,29 @@ TEST(Talk, StatementsKnowledgeRepeats)
     "corridor — wc.");
   f.places = {"a", "b", "c", "d", "e", "f", "g"};
   EXPECT_NE(factAnswer("что ты знаешь", f, "ru")->find("на карте 7 зон:"), std::string::npos);
+}
+
+TEST(Translator, ExamplesFollowTheWorld)
+{
+  FakeLlm llm;
+  auto s = spec();
+  // A map with two zones and no people: no person examples, no office/kitchen.
+  ObjectList world = {{"robot", "robot"}, {"zone_3", "location"}, {"zone_6", "location"}};
+  Translator tr(llm.fn(), kDomain, world, s);
+  tr.setExtraNames({{"zone_3", {"openspace"}}, {"zone_6", {"wc"}}});
+  tr.setObjects(world);
+  llm.outputs = {"NONE"};
+  tr.translate("Привет");
+  std::string all;
+  for (const auto & m : llm.prompts.back()) {
+    all += m.content + "\n";
+  }
+  EXPECT_NE(all.find("Command: Едь в openspace"), std::string::npos);
+  EXPECT_NE(all.find("(and (visited wc) (visited openspace))"), std::string::npos);  // rotated
+  EXPECT_EQ(all.find("ivan"), std::string::npos);
+  EXPECT_EQ(all.find("ofis"), std::string::npos);
+  EXPECT_EQ(all.find("following"), all.rfind("following"));  // only in the predicate list, if at all
+  // /no_think once, in the last user turn
+  const auto prompt = formatChat(llm.prompts.back(), "qwen3");
+  EXPECT_EQ(prompt.find("/no_think"), prompt.rfind("/no_think"));
 }
