@@ -332,7 +332,14 @@ TEST(Talk, LayoutTeachAndUnknownPlace)
   EXPECT_EQ(rep2, "Понял: «столовая» — это кухня. ok");
   EXPECT_EQ(asked.back(), "знаешь где столовая?");
 
+  llm.outputs = {"NONE"};
+  EXPECT_EQ(c.handle("какие соседние с туалетами зоны?").first, "Что значит «с туалетами»?");
+  c.cancelPending();
+
   RobotFacts f;
   f.mentioned = {{"wc", {"«wc» — место на карте"}}};
   EXPECT_EQ(*factAnswer("ну зона wc", f, "ru"), "«wc» — место на карте.");
+  f.neighbors = {{"wc", {"corridor", "openspace"}}};
+  EXPECT_EQ(*factAnswer("какие соседние с туалетами зоны?", f, "ru"), "Рядом с «wc»: corridor, openspace.");
+  EXPECT_EQ(*factAnswer("что рядом с wc", f, "ru"), "Рядом с «wc»: corridor, openspace.");
 }

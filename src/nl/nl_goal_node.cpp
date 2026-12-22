@@ -55,6 +55,15 @@ std::string readFile(const std::string & path)
   return ss.str();
 }
 
+std::string joinWords(const std::vector<std::string> & v, const std::string & sep)
+{
+  std::string out;
+  for (std::size_t i = 0; i < v.size(); ++i) {
+    out += (i ? sep : "") + v[i];
+  }
+  return out;
+}
+
 std::string expandUser(const std::string & path)
 {
   const char * home = std::getenv("HOME");
@@ -99,6 +108,17 @@ public:
           std::lock_guard<std::mutex> lock(facts_mutex_);
           battery_ = *msg;
           battery_at_ = std::chrono::steady_clock::now();
+        });
+    }
+    // Map problem (mapannotator): (connected a b) between zones, filtered out of the
+    // planner's problem when the domain has no such predicate.
+    const auto map_pddl_topic = declare_parameter<std::string>("map_pddl_topic", "/pddl/map");
+    if (!map_pddl_topic.empty()) {
+      map_pddl_sub_ = create_subscription<std_msgs::msg::String>(
+        map_pddl_topic, rclcpp::QoS(1).reliable().transient_local(),
+        [this](std_msgs::msg::String::ConstSharedPtr msg) {
+          std::lock_guard<std::mutex> lock(facts_mutex_);
+          map_pddl_ = msg->data;
         });
     }
     const auto goal_status_topic = declare_parameter<std::string>("goal_status_topic",
@@ -352,6 +372,30 @@ private:
       }
       f.world.push_back(renderFact(fact, name, predicates, language_));
     }
+    // Zone connectivity from the map problem.
+    std::map<std::string, std::vector<std::string>> next;
+    {
+      std::string map_text;
+      {
+        std::lock_guard<std::mutex> lock(facts_mutex_);
+        map_text = map_pddl_;
+      }
+      if (!map_text.empty()) {
+        try {
+          for (const auto & fact : parseProblemInit(map_text)) {
+            if (fact.size() == 3 && fact[0] == "connected") {
+              auto & lst = next[fact[1]];
+              const auto n = name(fact[2]);
+              if (std::find(lst.begin(), lst.end(), n) == lst.end()) {
+                lst.push_back(n);
+              }
+            }
+          }
+        } catch (const std::exception & e) {
+          RCLCPP_WARN(get_logger(), "bad map PDDL: %s", e.what());
+        }
+      }
+    }
     for (const auto & o : translator_->mentionedObjects(text)) {
       if (robots.count(o) || translator_->typeOf(o) == "robot") {
         continue;
@@ -360,6 +404,11 @@ private:
       if (translator_->domain().isSubtype(translator_->typeOf(o), "location")) {
         about.push_back(language_ == "en" ? "\"" + name(o) + "\" is a place on the map" :
                         "«" + name(o) + "» — место на карте");
+        auto it = next.find(o);
+        f.neighbors.emplace_back(name(o), it == next.end() ? std::vector<std::string>{} : it->second);
+        if (it != next.end() && !it->second.empty()) {
+          about.push_back((language_ == "en" ? "next to it: " : "рядом: ") + joinWords(it->second, ", "));
+        }
       }
       for (const auto & fact : init) {
         if (std::find(fact.begin() + 1, fact.end(), o) != fact.end()) {
@@ -423,6 +472,8 @@ private:
   std::optional<sensor_msgs::msg::BatteryState> battery_;
   std::chrono::steady_clock::time_point battery_at_;
   std::string task_status_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr map_pddl_sub_;
+  std::string map_pddl_;
 
   std::mutex mutex_;
   std::condition_variable cv_;

@@ -78,5 +78,6 @@ nl_goal:
     battery_topic: ""                  # sensor_msgs/BatteryState; empty = no battery
     battery_timeout: 30.0              # older readings count as unknown
     goal_status_topic: "/robot_planner/goal_status"
+    map_pddl_topic: "/pddl/map"        # map problem with (connected a b): "что рядом с X"
     question_timeout: 60.0
     publish_goal: true
