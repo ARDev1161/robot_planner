@@ -241,4 +241,31 @@ bool isCancel(const std::string & text)
   return false;
 }
 
+bool isQuestion(const std::string & text)
+{
+  if (text.find('?') != std::string::npos) {
+    return true;
+  }
+  static const std::set<std::string> qw = {
+    "сколько", "где", "когда", "кто", "что", "какой", "какая", "какое", "какие", "каков", "почему",
+    "зачем", "куда", "откуда", "чей", "чья", "чьё", "ли",
+    "how", "what", "where", "who", "which", "when", "why", "whose", "is", "are", "do", "does", "can"};
+  auto ws = words(text);
+  // Skip leading fillers: "ну", "а", "и", "скажи", "tell me".
+  std::size_t i = 0;
+  while (i < ws.size() && (ws[i] == "ну" || ws[i] == "а" || ws[i] == "и" || ws[i] == "скажи" ||
+    ws[i] == "подскажи" || ws[i] == "tell" || ws[i] == "me" || ws[i] == "so"))
+  {
+    ++i;
+  }
+  if (i < ws.size() && qw.count(ws[i])) {
+    return true;
+  }
+  // Unambiguous question words anywhere: "ну на роботе сколько заряда".
+  static const std::set<std::string> strong = {
+    "сколько", "где", "почему", "зачем", "когда", "какой", "какая", "какое", "какие", "ли",
+    "how", "where", "why", "which"};
+  return std::any_of(ws.begin(), ws.end(), [](const std::string & w) {return strong.count(w) > 0;});
+}
+
 }  // namespace robot_planner::nl

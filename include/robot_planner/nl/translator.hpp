@@ -126,7 +126,8 @@ class Conversation
 {
 public:
   // Reply to a phrase that is not a task; empty = the default "not a task" message.
-  using OtherFn = std::function<std::string(const std::string & text)>;
+  // facts_only: answer only from facts (no free LLM reply), else return empty.
+  using OtherFn = std::function<std::string(const std::string & text, bool facts_only)>;
 
   explicit Conversation(Translator & translator) : tr_(translator) {}
   void setOtherHandler(OtherFn fn) {other_ = std::move(fn);}
