@@ -435,7 +435,10 @@ std::pair<std::vector<std::string>, std::map<std::size_t, std::string>> Translat
       if (ns.empty()) {
         continue;
       }
-      if (owners[key(name)].size() > 1) {
+      // An unnamed zone ("zone_18") is just the word "zone" without its number, and "zone"
+      // is in every question about zones ("какие зоны есть"): it needs the number too.
+      const bool bare_zone = ns.size() == 1 && ns[0] == stem("zone");
+      if (owners[key(name)].size() > 1 || bare_zone) {
         std::string digits;
         for (char ch : name) {
           if (std::isdigit(static_cast<unsigned char>(ch))) {

@@ -495,6 +495,8 @@ TEST(Translator, NumberedZones)
   EXPECT_EQ(tr.mentionedObjects("зона 5"), std::vector<std::string>{"zone_5"});
   EXPECT_TRUE(tr.mentionedObjects("Езжай в зону").empty());
   EXPECT_EQ(tr.mentionedObjects("Jedź do strefy 5"), std::vector<std::string>{"zone_5"});
+  // One unnamed zone: the bare word "zone" is not its name.
+  EXPECT_TRUE(tr.mentionedObjects("Какие зоны есть?").empty());
   EXPECT_EQ(tr.mentionedObjects("Fahr in Zone 5"), std::vector<std::string>{"zone_5"});
   EXPECT_TRUE(tr.mentionedObjects("Езжай в zone").empty());  // which one? ask
   EXPECT_EQ(tr.mentionedObjects("Езжай в entrance"), std::vector<std::string>{"zone_9"});
