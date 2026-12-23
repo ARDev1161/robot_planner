@@ -1,7 +1,7 @@
 // nl_prompt: the exact prompt nl_goal gives the model, for training data (no ROS, no LLM).
 //
 // Reads JSON lines on stdin, one world + command each:
-//   {"domain": "<PDDL domain text>", "objects": [["id", "type", "display name"], ...],
+//   {"domain": "<PDDL domain text>", "objects": [["id", "type", "display name", ["other", "names"]], ...],
 //    "command": "Поезжай в кухню", "goal": "(and (robot_at bot1 loc2))" | null,
 //    "language": "ru", "examples": false}
 // and writes one JSON line per input:
@@ -36,7 +36,14 @@ int main()
       std::map<std::string, std::vector<std::string>> names;
       for (const auto & o : in.at("objects")) {
         objects.emplace_back(o.at(0).get<std::string>(), o.at(1).get<std::string>());
-        names[toLower(o.at(0).get<std::string>())] = {o.at(2).get<std::string>()};
+        // Display name, then optional other names (operator synonyms such as "база").
+        auto & n = names[toLower(o.at(0).get<std::string>())];
+        n = {o.at(2).get<std::string>()};
+        if (o.size() > 3) {
+          for (const auto & extra : o.at(3)) {
+            n.push_back(extra.get<std::string>());
+          }
+        }
       }
       NlSpec spec;  // no fixed examples: a fine-tuned model works zero-shot
       std::vector<ChatMessage> seen;

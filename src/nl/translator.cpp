@@ -389,7 +389,8 @@ std::pair<std::vector<std::string>, std::map<std::size_t, std::string>> Translat
   const auto ws = words(text);
   std::vector<std::string> st;
   for (const auto & w : ws) {
-    st.push_back(stem(w));
+    // "зона 5", "в зону 5" name the unnamed zone_5 as well as "zone 5".
+    st.push_back(w.rfind("зон", 0) == 0 && charCount(w) <= 5 ? stem("zone") : stem(w));
   }
   std::map<std::size_t, std::string> found;
   // Numbers are not words ("zone 5"): a name whose words several objects share (zone_5,
