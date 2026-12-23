@@ -494,6 +494,8 @@ TEST(Translator, NumberedZones)
   EXPECT_EQ(tr.mentionedObjects("Езжай в зону 5"), std::vector<std::string>{"zone_5"});
   EXPECT_EQ(tr.mentionedObjects("зона 5"), std::vector<std::string>{"zone_5"});
   EXPECT_TRUE(tr.mentionedObjects("Езжай в зону").empty());
+  EXPECT_EQ(tr.mentionedObjects("Jedź do strefy 5"), std::vector<std::string>{"zone_5"});
+  EXPECT_EQ(tr.mentionedObjects("Fahr in Zone 5"), std::vector<std::string>{"zone_5"});
   EXPECT_TRUE(tr.mentionedObjects("Езжай в zone").empty());  // which one? ask
   EXPECT_EQ(tr.mentionedObjects("Езжай в entrance"), std::vector<std::string>{"zone_9"});
   // A goal on another zone than the one named is not accepted silently.
@@ -509,4 +511,34 @@ TEST(Translator, ModelGoalForTraining)
   EXPECT_EQ(tr.modelGoal("(and (at robot1 kitchen) (visited hall))"), "(and (at robot kukhnya) (visited holl))");
   EXPECT_THROW(tr.modelGoal("(and (at robot1 nowhere))"), std::invalid_argument);
   EXPECT_THROW(tr.modelGoal("(and (at robot1 kitchen) (at robot1 hall))"), std::invalid_argument);  // mutex
+}
+
+TEST(Text, OtherLanguages)
+{
+  EXPECT_EQ(translit("Küche"), "Kuche");
+  EXPECT_EQ(translit("Jānis"), "Janis");
+  EXPECT_EQ(translit("łazienka"), "lazienka");
+  EXPECT_EQ(translit("Šolja"), "Solja");
+  EXPECT_EQ(translit("Ђорђе"), "Djordje");
+  EXPECT_EQ(translit("Straße"), "Strasse");
+  EXPECT_EQ(words("Jedź do ŁAZIENKI"), (std::vector<std::string>{"jedź", "do", "łazienki"}));
+  EXPECT_EQ(words("BRAUČ UZ VIRTUVI"), (std::vector<std::string>{"brauč", "uz", "virtuvi"}));
+  EXPECT_TRUE(stemsMatch(stem("łazienki"), stem("łazienka")));
+  EXPECT_TRUE(stemsMatch(stem("biurze"), stem("biuro")));
+  EXPECT_TRUE(stemsMatch(stem("virtuvē"), stem("virtuve")));
+  EXPECT_FALSE(stemsMatch(stem("Labor"), stem("Lager")));
+  EXPECT_FALSE(stemsMatch(stem("кухня"), stem("кухарь")));  // Cyrillic keeps the 5-letter rule
+}
+
+TEST(Translator, PolishCommandMentions)
+{
+  FakeLlm llm;
+  auto s = spec();
+  ObjectList world = {{"robot", "robot"}, {"zone_3", "location"}, {"zone_6", "location"}};
+  Translator tr(llm.fn(), kDomain, world, s);
+  tr.setExtraNames({{"zone_3", {"kuchnia"}}, {"zone_6", {"łazienka"}}});
+  tr.setObjects(world);
+  EXPECT_EQ(tr.label("zone_6"), "lazienka");
+  EXPECT_EQ(tr.mentionedObjects("Jedź do łazienki"), std::vector<std::string>{"zone_6"});
+  EXPECT_EQ(tr.annotate("Jedź do kuchni"), "Jedź do kuchni [=kuchnia]");
 }
