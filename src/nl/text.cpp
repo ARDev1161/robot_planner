@@ -71,6 +71,10 @@ char32_t lower(char32_t c)
   if (c >= 0x410 && c <= 0x42F) {return c + 0x20;}   // А-Я
   if (c >= 0x400 && c <= 0x40F) {return c + 0x50;}   // Ѐ-Џ, Ё
   if (c >= 0xC0 && c <= 0xDE && c != 0xD7) {return c + 0x20;}
+  // Latin Extended-A (Polish, Latvian, Czech, Serbian Latin...): upper case is the even code,
+  // except the odd-paired block 0x139..0x148 and 0x179..0x17E.
+  if ((c >= 0x100 && c <= 0x137) || (c >= 0x14A && c <= 0x177)) {return (c % 2 == 0) ? c + 1 : c;}
+  if ((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E)) {return (c % 2 == 1) ? c + 1 : c;}
   return c;
 }
 
@@ -172,7 +176,14 @@ bool stemsMatch(const std::string & a, const std::string & b)
   while (n < ua.size() && n < ub.size() && ua[n] == ub[n]) {
     ++n;
   }
-  return n >= 5;
+  if (n >= 5) {
+    return true;
+  }
+  // Latin-script languages (Polish, Latvian, Serbian, German) change longer endings than the
+  // Russian stemmer strips: biuro/biurze, virtuve/virtuvē. Four shared letters suffice
+  // when both words are longer than that.
+  const bool latin = !ua.empty() && ua[0] < 0x400 && !ub.empty() && ub[0] < 0x400;
+  return latin && n >= 4 && ua.size() >= 5 && ub.size() >= 5;
 }
 
 std::string translit(const std::string & text)
@@ -182,7 +193,18 @@ std::string translit(const std::string & text)
     {U'ж', "zh"}, {U'з', "z"}, {U'и', "i"}, {U'й', "i"}, {U'к', "k"}, {U'л', "l"}, {U'м', "m"},
     {U'н', "n"}, {U'о', "o"}, {U'п', "p"}, {U'р', "r"}, {U'с', "s"}, {U'т', "t"}, {U'у', "u"},
     {U'ф', "f"}, {U'х', "kh"}, {U'ц', "ts"}, {U'ч', "ch"}, {U'ш', "sh"}, {U'щ', "shch"}, {U'ъ', ""},
-    {U'ы', "y"}, {U'ь', ""}, {U'э', "e"}, {U'ю', "yu"}, {U'я', "ya"}};
+    {U'ы', "y"}, {U'ь', ""}, {U'э', "e"}, {U'ю', "yu"}, {U'я', "ya"},
+    // Serbian/Ukrainian Cyrillic
+    {U'ђ', "dj"}, {U'ј', "j"}, {U'љ', "lj"}, {U'њ', "nj"}, {U'ћ', "c"}, {U'џ', "dz"}, {U'і', "i"}, {U'ї', "i"},
+    {U'є', "e"}, {U'ґ', "g"},
+    // Latin with diacritics: German, Polish, Latvian, Serbian Latin, French...
+    {U'à', "a"}, {U'á', "a"}, {U'â', "a"}, {U'ä', "a"}, {U'å', "a"}, {U'ā', "a"}, {U'ą', "a"}, {U'æ', "ae"},
+    {U'ç', "c"}, {U'ć', "c"}, {U'č', "c"}, {U'ď', "d"}, {U'đ', "dj"}, {U'è', "e"}, {U'é', "e"}, {U'ê', "e"},
+    {U'ë', "e"}, {U'ē', "e"}, {U'ę', "e"}, {U'ě', "e"}, {U'ģ', "g"}, {U'ì', "i"}, {U'í', "i"}, {U'î', "i"},
+    {U'ï', "i"}, {U'ī', "i"}, {U'ķ', "k"}, {U'ļ', "l"}, {U'ł', "l"}, {U'ñ', "n"}, {U'ń', "n"}, {U'ņ', "n"},
+    {U'ň', "n"}, {U'ò', "o"}, {U'ó', "o"}, {U'ô', "o"}, {U'ö', "o"}, {U'ø', "o"}, {U'ō', "o"}, {U'ř', "r"},
+    {U'ś', "s"}, {U'š', "s"}, {U'ß', "ss"}, {U'ť', "t"}, {U'ù', "u"}, {U'ú', "u"}, {U'û', "u"}, {U'ü', "u"},
+    {U'ū', "u"}, {U'ů', "u"}, {U'ý', "y"}, {U'ź', "z"}, {U'ż', "z"}, {U'ž', "z"}};
   std::string out;
   for (char32_t c : decode(text)) {
     const char32_t l = lower(c);
