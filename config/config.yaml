@@ -66,6 +66,7 @@ nl_goal:
     problem_file: ""                   # used when /pddl/get_problem does not answer
     nl_config: "config/nl_objects.json"
     synonyms_file: "~/.ros/robot_planner/nl_synonyms.json"
+    nl_log_file: "~/.ros/robot_planner/nl_log.jsonl"   # every phrase and its result; "" = off
     command_topic: "/robot_planner/command"
     reply_topic: "/robot_planner/reply"
     goal_topic: "/robot_planner/goal"

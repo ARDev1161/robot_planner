@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <deque>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -92,6 +93,8 @@ public:
     nl_config_ = shared(declare_parameter<std::string>("nl_config", "config/nl_objects.json"));
     synonyms_file_ = expandUser(declare_parameter<std::string>("synonyms_file",
         "~/.ros/robot_planner/nl_synonyms.json"));
+    // Every phrase and what became of it, one JSON line each (training data from real use).
+    log_file_ = expandUser(declare_parameter<std::string>("nl_log_file", "~/.ros/robot_planner/nl_log.jsonl"));
     const auto domain_service = declare_parameter<std::string>("domain_service", "/pddl/get_domain");
     const auto problem_service = declare_parameter<std::string>("problem_service", "/pddl/get_problem");
     question_timeout_ = declare_parameter<double>("question_timeout", 60.0);
@@ -322,6 +325,27 @@ private:
     if (!reply.empty()) {
       say(reply);
     }
+    logPhrase(text, res, reply);
+  }
+
+  void logPhrase(const std::string & text, const Result & res, const std::string & reply)
+  {
+    if (log_file_.empty()) {
+      return;
+    }
+    try {
+      const std::filesystem::path path(log_file_);
+      if (path.has_parent_path()) {
+        std::filesystem::create_directories(path.parent_path());
+      }
+      auto j = res.toJson();
+      j["text"] = text;
+      j["reply"] = reply;
+      j["time"] = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+      std::ofstream(log_file_, std::ios::app) << j.dump() << "\n";
+    } catch (const std::exception & e) {
+      RCLCPP_WARN_ONCE(get_logger(), "cannot write %s: %s", log_file_.c_str(), e.what());
+    }
   }
 
   // goal_gateway status "state: detail" -> still running?
@@ -521,6 +545,7 @@ private:
   std::optional<sensor_msgs::msg::BatteryState> battery_;
   std::chrono::steady_clock::time_point battery_at_;
   std::string task_status_;
+  std::string log_file_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr map_pddl_sub_;
   std::string map_pddl_;
 

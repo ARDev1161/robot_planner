@@ -491,6 +491,9 @@ TEST(Translator, NumberedZones)
   tr.setExtraNames({{"zone_9", {"entrance"}}});
   tr.setObjects(world);
   EXPECT_EQ(tr.mentionedObjects("Езжай в zone 5"), std::vector<std::string>{"zone_5"});
+  EXPECT_EQ(tr.mentionedObjects("Езжай в зону 5"), std::vector<std::string>{"zone_5"});
+  EXPECT_EQ(tr.mentionedObjects("зона 5"), std::vector<std::string>{"zone_5"});
+  EXPECT_TRUE(tr.mentionedObjects("Езжай в зону").empty());
   EXPECT_TRUE(tr.mentionedObjects("Езжай в zone").empty());  // which one? ask
   EXPECT_EQ(tr.mentionedObjects("Езжай в entrance"), std::vector<std::string>{"zone_9"});
   // A goal on another zone than the one named is not accepted silently.
