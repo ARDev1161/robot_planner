@@ -92,6 +92,9 @@ public:
     domain_file_ = shared(declare_parameter<std::string>("domain_file", "pddl/domain.pddl"));
     problem_file_ = shared(declare_parameter<std::string>("problem_file", ""));
     nl_config_ = shared(declare_parameter<std::string>("nl_config", "config/nl_objects.json"));
+    // false: no few-shot examples in the prompt (a model fine-tuned on the nl_prompt
+    // format works zero-shot; the examples only cost prompt tokens there).
+    few_shot_ = declare_parameter<bool>("few_shot", true);
     synonyms_file_ = expandUser(declare_parameter<std::string>("synonyms_file",
         "~/.ros/robot_planner/nl_synonyms.json"));
     // Every phrase and what became of it, one JSON line each (training data from real use).
@@ -251,6 +254,9 @@ private:
     }
     if (!nl_config_.empty() && std::ifstream(nl_config_).good()) {
       spec_ = NlSpec::fromJson(nlohmann::json::parse(readFile(nl_config_)));
+      if (!few_shot_) {
+        spec_.examples.clear();
+      }
     }
     RCLCPP_INFO(get_logger(), "llm backend %s", backend_name_.c_str());
     const auto t0 = std::chrono::steady_clock::now();
@@ -527,6 +533,7 @@ private:
   pluginlib::ClassLoader<LlmBackend> loader_;   // must outlive backend_
   std::shared_ptr<LlmBackend> backend_;
   std::string backend_name_, language_, domain_file_, problem_file_, nl_config_, synonyms_file_;
+  bool few_shot_{true};
   double question_timeout_ = 60.0;
   bool publish_goal_ = true;
   NlSpec spec_;
