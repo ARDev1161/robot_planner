@@ -10,6 +10,7 @@
 // parameters under llm.*. The domain and current objects come from pddl_aggregator's
 // /pddl/get_domain and /pddl/get_problem when they answer, else from domain_file /
 // problem_file / nl_config. Words the operator explains are kept in synonyms_file.
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -98,6 +99,10 @@ public:
     const auto domain_service = declare_parameter<std::string>("domain_service", "/pddl/get_domain");
     const auto problem_service = declare_parameter<std::string>("problem_service", "/pddl/get_problem");
     question_timeout_ = declare_parameter<double>("question_timeout", 60.0);
+    // Exit (code 75) when the LLM backend cannot be set up, so that a supervisor
+    // (systemd Restart=on-failure) retries later. Default false: under a launch file the
+    // node stays up without an LLM, as before.
+    exit_on_setup_failure_ = declare_parameter<bool>("exit_on_setup_failure", false);
     publish_goal_ = declare_parameter<bool>("publish_goal", true);
     // Phrases that are not tasks: facts (charge, place, task, abilities, places) or a free reply.
     free_talk_ = declare_parameter<bool>("free_talk", true);
@@ -271,6 +276,11 @@ private:
       setup();
     } catch (const std::exception & e) {
       RCLCPP_ERROR(get_logger(), "nl_goal setup failed: %s", e.what());
+      if (exit_on_setup_failure_) {
+        RCLCPP_FATAL(get_logger(), "exit_on_setup_failure: exiting with code %d", kSetupFailureExit);
+        exit_code_ = kSetupFailureExit;
+        rclcpp::shutdown();
+      }
       return;
     }
     while (true) {
@@ -553,6 +563,14 @@ private:
   std::condition_variable cv_;
   std::deque<std::string> queue_;
   bool stop_ = false;
+  bool exit_on_setup_failure_ = false;
+  std::atomic<int> exit_code_{0};
+
+public:
+  static constexpr int kSetupFailureExit = 75;  // EX_TEMPFAIL
+  int exitCode() const {return exit_code_.load();}
+
+private:
   std::thread worker_;
 };
 
@@ -564,6 +582,7 @@ int main(int argc, char ** argv)
   auto node = std::make_shared<robot_planner::nl::NlGoalNode>();
   node->start();
   rclcpp::spin(node);
+  const int code = node->exitCode();
   rclcpp::shutdown();
-  return 0;
+  return code;
 }
