@@ -411,6 +411,17 @@ std::pair<std::vector<std::string>, std::map<std::size_t, std::string>> Translat
       ++i;
     }
   }
+  auto firstNumber = [](const std::string & name) {
+      std::string digits;
+      for (char ch : name) {
+        if (std::isdigit(static_cast<unsigned char>(ch))) {
+          digits += ch;
+        } else if (!digits.empty()) {
+          break;
+        }
+      }
+      return digits;
+    };
   auto key = [](const std::string & name) {
       std::string k;
       for (const auto & w : words(name)) {
@@ -438,16 +449,25 @@ std::pair<std::vector<std::string>, std::map<std::size_t, std::string>> Translat
       // An unnamed zone ("zone_18") is just the word "zone" without its number, and "zone"
       // is in every question about zones ("какие зоны есть"): it needs the number too.
       const bool bare_zone = ns.size() == 1 && ns[0] == stem("zone");
-      if (owners[key(name)].size() > 1 || bare_zone) {
-        std::string digits;
-        for (char ch : name) {
-          if (std::isdigit(static_cast<unsigned char>(ch))) {
-            digits += ch;
-          } else if (!digits.empty()) {
-            break;
+      const auto & same = owners[key(name)];
+      if (same.size() > 1 || bare_zone) {
+        const auto digits = firstNumber(name);
+        if (digits.empty() && !bare_zone) {
+          // "openspace" next to "openspace2": the plain name is the one without a number,
+          // unless the text has the number of another object with this name.
+          bool other = false;
+          for (const auto & o2 : same) {
+            for (const auto & n2 : allNames(o2)) {
+              if (key(n2) == key(name)) {
+                const auto d2 = firstNumber(n2);
+                other = other || (!d2.empty() && numbers.count(d2));
+              }
+            }
           }
-        }
-        if (digits.empty() || !numbers.count(digits)) {
+          if (other) {
+            continue;
+          }
+        } else if (digits.empty() || !numbers.count(digits)) {
           continue;  // ambiguous without its number
         }
       }

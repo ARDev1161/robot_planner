@@ -505,6 +505,24 @@ TEST(Translator, NumberedZones)
   EXPECT_EQ(tr.translate("Езжай в zone 5").kind, "ask");
 }
 
+TEST(Translator, NameWithNumberNeedsIt)
+{
+  // Robot map 2026-12-28: "openspace" and "openspace2" both exist; plain "openspace" is
+  // the first one, not the numbered one (zone_1 sorts first and used to win).
+  FakeLlm llm;
+  auto s = spec();
+  ObjectList world = {{"robot", "robot"}, {"zone_1", "location"}, {"zone_3", "location"},
+    {"zone_7", "location"}};
+  Translator tr(llm.fn(), kDomain, world, s);
+  tr.setExtraNames({{"zone_1", {"openspace2"}}, {"zone_3", {"openspace"}}, {"zone_7", {"corridor"}}});
+  tr.setObjects(world);
+  EXPECT_EQ(tr.mentionedObjects("Патрулируй openspace"), std::vector<std::string>{"zone_3"});
+  EXPECT_EQ(tr.mentionedObjects("Езжай в openspace2"), std::vector<std::string>{"zone_1"});
+  EXPECT_EQ(tr.mentionedObjects("Езжай в openspace 2"), std::vector<std::string>{"zone_1"});
+  EXPECT_EQ(tr.mentionedObjects("Объезди corridor и openspace"),
+    (std::vector<std::string>{"zone_7", "zone_3"}));
+}
+
 TEST(Translator, ModelGoalForTraining)
 {
   FakeLlm llm;
