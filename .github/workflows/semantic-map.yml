@@ -1,0 +1,32 @@
+name: Semantic Map native contracts
+on:
+  push:
+    paths:
+      - 'semantic_map/**'
+      - 'src/problem_merge.cpp'
+      - 'src/nl/pddl.cpp'
+      - 'src/nl/text.cpp'
+      - 'include/robot_planner/**'
+      - '.github/workflows/semantic-map.yml'
+  pull_request:
+    paths:
+      - 'semantic_map/**'
+      - 'src/problem_merge.cpp'
+      - 'src/nl/pddl.cpp'
+      - 'src/nl/text.cpp'
+      - 'include/robot_planner/**'
+      - '.github/workflows/semantic-map.yml'
+permissions:
+  contents: read
+concurrency:
+  group: semantic-map-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S semantic_map -B build/semantic_map -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wpedantic -Werror"
+      - run: cmake --build build/semantic_map --parallel 2
+      - run: ctest --test-dir build/semantic_map --output-on-failure

@@ -275,4 +275,9 @@ if(BUILD_TESTING)
   endif()
 endif()
 
+add_subdirectory(semantic_map)
+install(TARGETS semantic_map semantic_map_pddl ARCHIVE DESTINATION lib)
+install(DIRECTORY semantic_map/include/ DESTINATION include)
+
 ament_package()
+
