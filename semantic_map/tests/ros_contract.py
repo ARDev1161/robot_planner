@@ -8,6 +8,7 @@ def main():
     p=argparse.ArgumentParser()
     for k in ("store","projection","aggregator","output"):
         p.add_argument("--"+k,type=pathlib.Path,required=True)
+    p.add_argument("--group-probe",type=pathlib.Path)
     a=p.parse_args();a.output.mkdir(parents=True,exist_ok=True)
     epoch={"id":"test_office","revision":1,"frame":"map"}
     domain="(define (domain office) (:requirements :typing) (:types person zone surface) (:predicates (person_at ?p - person ?z - zone) (recipient_surface ?p - person ?s - surface)))"
@@ -25,7 +26,7 @@ def main():
     sub2=node.create_subscription(String,"/semantic_map/snapshot",lambda m:snapshots.append(json.loads(m.data)),q)
     params=lambda *args:["--ros-args",*sum((["-p",v] for v in args),[])]
     commands=[
-        [str(a.store.resolve()),*params("map_id:=test_office","allowed_sources:=[mock_vision]")],
+        [str(a.store.resolve()),*params("map_id:=test_office","allowed_sources:=[mock_vision,mock_dialogue]")],
         [str(a.projection.resolve()),*params(f"config_file:={config.resolve()}")],
         [str(a.aggregator.resolve()),*params(f"domain_file:={d.resolve()}","type_map:=[zone:zone]",
                 "sync_problem_expert:=false","fragment_topics:=[/pddl/map,/pddl/semantic_map]",f"problem_output_file:={a.output.resolve()/'problem.pddl'}")]]
@@ -42,6 +43,29 @@ def main():
             rels.extend([{"subject":id,"predicate":"located_in","target":"zone_conf","confidence":.95},
                          {"subject":id,"predicate":"assigned_surface","target":"seat_alt" if move and i==4 else f"seat_{i}","confidence":.95}])
         return {"schema":1,"map":epoch.copy(),"source":"mock_vision","provenance":"simulated","sequence":seq,"stamp_ns":now(),"ttl_ns":ttl,"observations":obs,"relations":rels}
+    def dialogue(n,seq,ttl=10_000_000_000):
+        return {"schema":1,"map":epoch.copy(),"source":"mock_dialogue","provenance":"simulated",
+                "sequence":seq,"stamp_ns":now(),"ttl_ns":ttl,
+                "observations":[{"id":"request_group","kind":"other","label":"conversation_group","confidence":.95,
+                    "geometry":{"type":"point","position":[0,0,0]}}],
+                "relations":[{"subject":"request_group","predicate":"has_member","target":f"person_{i}","confidence":.95}
+                    for i in range(1,n+1)]}
+    def check_group(n,seq):
+        if not a.group_probe:return
+        b=dialogue(n,seq)
+        end=time.monotonic()+4
+        while time.monotonic()<end:
+            send("/semantic_map/batch",b);rclpy.spin_once(node,timeout_sec=.05)
+            if not snapshots:continue
+            snap=snapshots[-1]
+            versions={r["source"]:r["sequence"] for r in snap["batches"]}
+            if versions.get("mock_dialogue")==seq and versions.get("mock_vision")==seq:
+                p=a.output/f"group-{n}-snapshot.json";p.write_text(json.dumps(snap,indent=2))
+                goal=subprocess.check_output([str(a.group_probe.resolve()),str(p),"(and (tea_served_group request_group))"],text=True).strip()
+                assert goal=="(and "+" ".join(f"(tea_served person_{i})" for i in range(1,n+1))+")",goal
+                (a.output/f"group-{n}-goal.pddl").write_text(goal+"\n")
+                return
+        raise RuntimeError("group observation snapshot unavailable")
     def wait(test,timeout=12, republish=None):
         end=time.monotonic()+timeout
         while time.monotonic()<end:
@@ -62,10 +86,12 @@ def main():
         (a.output/"five.pddl").write_text(r)
         (a.output/"five-observations.json").write_text(json.dumps(b,indent=2))
         assert "(person_at person_1 zone_conf)" in r
+        check_group(5,1)
         b2=batch(4,2,move=True,ttl=3_000_000_000)
         r=wait(lambda s:"(recipient_surface person_4 seat_alt)" in s and "person_5" not in s,republish=lambda:send("/semantic_map/batch",b2))
         (a.output/"four.pddl").write_text(r)
         (a.output/"four-observations.json").write_text(json.dumps(b2,indent=2))
+        check_group(4,2)
         # A stale sequence cannot resurrect an older fifth recipient.
         send("/semantic_map/batch",b);end=time.monotonic()+.5
         while time.monotonic()<end:rclpy.spin_once(node,timeout_sec=.1)
@@ -87,7 +113,7 @@ def main():
         wait(lambda s:"person_1" not in s and "zone_conf - zone" in s)
         send("/semantic_map/planning_context",context())
         wait(lambda s:"(person_at person_1 zone_conf)" in s)
-        (a.output/"result.json").write_text(json.dumps({"context_expiry_removed":True,"scope":"live ROS2, actual aggregator, mocked perception; no physical motion","five":5,"four":4,"seat_changed":True,"expired_removed":True,"old_revision_rejected":True,"new_revision_accepted":True},indent=2))
+        (a.output/"result.json").write_text(json.dumps({"context_expiry_removed":True,"group_context_checked":bool(a.group_probe),"scope":"live ROS2, actual aggregator, mocked perception; no physical motion","five":5,"four":4,"seat_changed":True,"expired_removed":True,"old_revision_rejected":True,"new_revision_accepted":True},indent=2))
         print("LIVE SEMANTIC MAP ROS CONTRACT PASSED",flush=True)
     finally:
         for child in reversed(procs):child.terminate()

@@ -1,0 +1,30 @@
+#pragma once
+#include "semantic_transport/pddl_projection.hpp"
+#include <tuple>
+
+namespace semantic_transport {
+// Separate consumer-side goal context. No grouping, perception or inference
+// is performed in either the canonical store or this adapter.
+struct GroupConfig {
+  std::string group_source, group_label, membership_predicate;
+  std::vector<ClassRule> member_classes;
+  double minimum_confidence{.8};
+  Kind group_kind{Kind::other};
+  std::size_t max_members{64};
+};
+struct GroupContext {
+  MapEpoch map;
+  Time stamp{},valid_until{};
+  std::vector<std::tuple<std::string,std::uint64_t,Time,Time>> source_versions;
+  std::map<std::string,std::vector<std::string>> groups;
+};
+struct GroupMacro {
+  std::string macro_predicate, member_predicate;
+};
+GroupContext group_context(const Snapshot& snapshot,const GroupConfig& config);
+// Lower a single configured group-goal macro only if the admitted map and
+// source-version binding is still current. The actual PDDL validator and
+// planner must then validate the expanded goal against the execution domain.
+std::string lower_group_goal(const std::string& raw,const GroupMacro& macro,
+                             const GroupContext& admitted,const Snapshot& current,Time now);
+}

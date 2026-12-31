@@ -1,0 +1,87 @@
+#include "semantic_transport/group_context.hpp"
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <regex>
+#include <set>
+#include <stdexcept>
+
+namespace semantic_transport {
+namespace {
+bool symbol(const std::string &s) {
+  return !s.empty()&&s.size()<=256&&s.front()>='a'&&s.front()<='z'&&
+    std::all_of(s.begin(),s.end(),[](char c){return (c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'||c=='-';});
+}
+bool same(const MapEpoch&a,const MapEpoch&b){return a.id==b.id&&a.frame==b.frame&&a.revision==b.revision;}
+bool qualify(double c,double minimum){return std::isfinite(c)&&c>=minimum&&c<=1.;}
+GroupContext binding(const Snapshot& snapshot) {
+  GroupContext out{snapshot.map,snapshot.at,std::numeric_limits<Time>::max(),{},{}};
+  if(snapshot.at<0||snapshot.map.id.empty()||snapshot.map.frame.empty()||!snapshot.map.revision)
+    throw std::invalid_argument("invalid group context epoch/clock");
+  std::set<std::string> sources;
+  for(const auto& b:snapshot.batches) {
+    if(!b||!sources.insert(b->source).second||!same(b->map,snapshot.map)||
+       b->stamp<0||b->ttl<=0||b->stamp>std::numeric_limits<Time>::max()-b->ttl||
+       snapshot.at<b->stamp||snapshot.at-b->stamp>=b->ttl)
+      throw std::invalid_argument("stale or mismatched group context batch");
+    out.source_versions.emplace_back(b->source,b->sequence,b->stamp,b->ttl);
+    out.valid_until=std::min(out.valid_until,b->stamp+b->ttl);
+  }
+  std::sort(out.source_versions.begin(),out.source_versions.end());
+  return out;
+}
+}
+GroupContext group_context(const Snapshot& snapshot,const GroupConfig& config) {
+  auto out=binding(snapshot);
+  constexpr auto group_type="context_group";
+  if(config.group_source.empty()||config.group_label.empty()||config.membership_predicate.empty()||
+     config.member_classes.empty()||config.max_members==0||!qualify(config.minimum_confidence,0.))
+    throw std::invalid_argument("invalid group configuration");
+  ProjectionConfig projection;
+  projection.min_confidence=config.minimum_confidence;
+  projection.classes=config.member_classes;
+  for(const auto& c:projection.classes) if(c.pddl_type==group_type)
+    throw std::invalid_argument("member class collides with group type");
+  projection.classes.push_back({config.group_source,config.group_kind,config.group_label,group_type});
+  auto eligible=project_pddl(snapshot,snapshot.map,projection,{});
+  if(!eligible.current)return out;
+  std::map<std::string,std::string> types;
+  for(const auto& object:eligible.fragment.objects)types.emplace(object.first,object.second);
+  std::map<std::string,std::set<std::string>> members;
+  std::set<std::string> invalid;
+  for(const auto& b:snapshot.batches) if(b->source==config.group_source)
+    for(const auto& r:b->relations) if(r.predicate==config.membership_predicate) {
+      auto g=types.find(r.subject),m=types.find(r.target);
+      if(g==types.end()||g->second!=group_type)continue;
+      if(m==types.end()||m->second==group_type||!qualify(r.confidence,config.minimum_confidence)) {
+        invalid.insert(r.subject);continue;
+      }
+      if(!members[r.subject].insert(r.target).second)invalid.insert(r.subject);
+    }
+  for(const auto& [group,roster]:members)
+    if(!roster.empty()&&roster.size()<=config.max_members&&!invalid.count(group))out.groups.emplace(group,std::vector<std::string>(roster.begin(),roster.end()));
+  return out;
+}
+std::string lower_group_goal(const std::string& raw,const GroupMacro& macro,
+                             const GroupContext& admitted,const Snapshot& current,Time now) {
+  if(!symbol(macro.macro_predicate)||!symbol(macro.member_predicate)||macro.macro_predicate==macro.member_predicate)
+    throw std::invalid_argument("invalid group macro configuration");
+  auto actual=binding(current);
+  if(!same(admitted.map,actual.map)||actual.source_versions!=admitted.source_versions||
+     now<actual.stamp||now<admitted.stamp||now>=admitted.valid_until)
+    throw std::invalid_argument("group context no longer current");
+  if(raw.size()>1024)throw std::invalid_argument("oversize group goal");
+  static const std::regex form(R"(\s*\(\s*and\s+\(\s*([a-z][a-z0-9_-]*)\s+([a-z][a-z0-9_-]*)\s*\)\s*\)\s*)");
+  std::smatch match;
+  if(!std::regex_match(raw,match,form)||match[1].str()!=macro.macro_predicate)
+    throw std::invalid_argument("unsupported group goal");
+  auto group=admitted.groups.find(match[2].str());
+  if(group==admitted.groups.end()||group->second.empty())throw std::invalid_argument("unknown/empty group");
+  std::string result="(and";
+  for(const auto& member:group->second) {
+    if(!symbol(member))throw std::invalid_argument("invalid member identity");
+    result+=" ("+macro.member_predicate+" "+member+")";
+  }
+  return result+")";
+}
+}

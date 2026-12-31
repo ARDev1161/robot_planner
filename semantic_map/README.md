@@ -109,3 +109,29 @@ PlanSys2. The entire legacy Robot Planner package was not rebuilt here.
 ## Backend grammar compatibility
 
 The llama.cpp server backend encodes underscores and hyphens in nonterminal rule names without changing quoted PDDL literals, character classes or comments. This leaves the Genie grammar generator unchanged. The two generated group-service diagnostics match byte-for-byte the grammar text already accepted by the pinned llama.cpp parser. The native regression also checks distinct rule names do not collide.
+
+## Explicit semantic groups and goal macros (experimental consumer)
+
+The canonical map remains a passive container. A separate producer (e.g.
+dialogue context) may publish a group identity as an observation with a
+configured label, and explicit membership relations with confidence.
+The consumer-side group context has an independent source/class allowlist,
+an authoritative membership relation, a bounded configurable roster size,
+and exact map epoch/source sequence/time binding. It excludes a whole group
+when any stated member is unqualified, ambiguous, duplicated or absent.
+No group is inferred from spatial proximity, and expiry/revision/replacement
+invalidates old macro references. The group macro predicate and the member
+predicate are configurable; the lowering stage accepts a single exact group
+goal and emits a conjunction of member goals for ordinary execution-domain
+validation. It neither creates PDDL actions nor chooses the transport method.
+The group context is not automatically injected into the execution problem.
+
+The native contract tests group replacement, mismatched source versions,
+invalid members, unknown group, malformed/mixed goals, expiry and capacity.
+The ROS contract can exercise the actual store with a declared, simulated
+dialogue producer and a group-probe executable. The G1 staged test consumes
+recorded Qwen outputs on the actual canonical ROS snapshots, then the actual
+PDDL aggregator and Kairos planner. This is not yet a live LLM ROS node:
+the runtime must pass the exact admitted snapshot binding into the
+translator, revalidate on goal admission, and implement consumer-specific
+item/recipient grounding and the physical skills.

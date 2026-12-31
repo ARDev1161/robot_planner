@@ -10,7 +10,7 @@ target_compile_features(semantic_transport PUBLIC cxx_std_17)
 target_link_libraries(semantic_transport PUBLIC semantic_map::semantic_map)
 
 # PDDL is a consumer of the independent store, not a core dependency.
-add_library(semantic_map_pddl STATIC src/pddl_projection.cpp)
+add_library(semantic_map_pddl STATIC src/pddl_projection.cpp src/group_context.cpp)
 target_include_directories(semantic_map_pddl PUBLIC include ../include)
 target_link_libraries(semantic_map_pddl PUBLIC semantic_transport)
 if(TARGET robot_planner_nl)
@@ -28,7 +28,7 @@ if(BUILD_TESTING)
   else()
     target_compile_options(robot_planner_gbnf_test PRIVATE -UNDEBUG)
   endif()
-  foreach(test store projection)
+  foreach(test store projection group_context)
     add_executable(semantic_map_${test}_test tests/${test}_test.cpp)
     if(test STREQUAL "store")
       target_link_libraries(semantic_map_${test}_test PRIVATE semantic_transport)
@@ -52,6 +52,8 @@ if(TARGET nlohmann_json::nlohmann_json)
   add_library(semantic_map_wire STATIC src/wire.cpp)
   target_link_libraries(semantic_map_wire PUBLIC semantic_transport nlohmann_json::nlohmann_json)
   if(BUILD_TESTING)
+    add_executable(semantic_group_context_probe tests/group_context_probe.cpp)
+    target_link_libraries(semantic_group_context_probe PRIVATE semantic_map_wire semantic_map_pddl)
     add_executable(semantic_map_wire_test tests/wire_test.cpp)
     target_link_libraries(semantic_map_wire_test PRIVATE semantic_map_wire)
     add_test(NAME semantic_map_wire COMMAND semantic_map_wire_test)
@@ -80,6 +82,7 @@ if(TARGET robot_planner_nl)
       --store $<TARGET_FILE:semantic_map_node>
       --projection $<TARGET_FILE:semantic_pddl_node>
       --aggregator $<TARGET_FILE:pddl_aggregator>
+      --group-probe $<TARGET_FILE:semantic_group_context_probe>
       --output ${CMAKE_CURRENT_BINARY_DIR}/ros-contract)
     set_tests_properties(semantic_map_ros_contract PROPERTIES TIMEOUT 90
       ENVIRONMENT "ROS_DOMAIN_ID=161")
