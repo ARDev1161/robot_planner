@@ -1,9 +1,9 @@
 #pragma once
 
-#include "semantic_map/store.hpp"
+#include "semantic_transport/store.hpp"
 #include "robot_planner/problem_merge.hpp"
 
-namespace semantic_map {
+namespace semantic_transport {
 
 // Explicit consumer policy, independent of the observation store.
 // A source may supply a label but only this allowlist can turn it into a type.
@@ -36,4 +36,4 @@ struct Projection {
 Projection project_pddl(const Snapshot &snapshot, const MapEpoch &expected,
     const ProjectionConfig &config, const robot_planner::nl::ObjectList &external_objects);
 
-}  // namespace semantic_map
+}  // namespace semantic_transport

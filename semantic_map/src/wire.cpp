@@ -1,4 +1,4 @@
-#include "semantic_map/wire.hpp"
+#include "semantic_transport/wire.hpp"
 #include <nlohmann/json.hpp>
 #include <cmath>
 #include <limits>
@@ -6,7 +6,7 @@
 #include <stdexcept>
 #include <type_traits>
 
-namespace semantic_map {
+namespace semantic_transport {
 namespace {
 using Json=nlohmann::json;
 Json parse(const std::string &s,std::size_t limit) {
@@ -94,10 +94,26 @@ Json geometry_json(const Geometry &g) {
     else return {{"type","cloud"},{"points",v.points}};
   },g);
 }
+std::string provenance_name(::semantic_map::Provenance p) {
+  using P=::semantic_map::Provenance;
+  switch(p) {
+    case P::Observed:return "observed";case P::Estimated:return "estimated";
+    case P::Simulated:return "simulated";case P::Declared:return "declared";
+  }
+  throw std::invalid_argument("unknown provenance");
+}
+::semantic_map::Provenance read_provenance(const Json &j) {
+  using P=::semantic_map::Provenance;
+  const auto s=name(j);
+  for(auto p:{P::Observed,P::Estimated,P::Simulated,P::Declared})
+    if(s==provenance_name(p))return p;
+  throw std::invalid_argument("unknown provenance");
+}
 Batch read_batch(const Json &j) {
   if(j.at("schema")!=1) throw std::invalid_argument("unknown batch schema");
   Batch b{read_epoch(j.at("map")),name(j.at("source")),integer(j.at("sequence")),
     time_value(j.at("stamp_ns")),time_value(j.at("ttl_ns")),{},{}};
+  if(j.contains("provenance"))b.provenance=read_provenance(j.at("provenance"));
   for(const auto &o:array(j.at("observations"),4096)) {
     Observation item{name(o.at("id")),read_kind(o.at("kind")),name(o.at("label")),
       read_geometry(o.at("geometry")),confidence(o.at("confidence")),{}};
@@ -119,7 +135,7 @@ Json batch_json(const Batch &b) {
   for(const auto &r:b.relations)
     relations.push_back({{"subject",r.subject},{"predicate",r.predicate},{"target",r.target},{"confidence",r.confidence}});
   return {{"schema",1},{"map",epoch_json(b.map)},{"source",b.source},{"sequence",b.sequence},
-          {"stamp_ns",b.stamp},{"ttl_ns",b.ttl},{"observations",std::move(obs)},{"relations",std::move(relations)}};
+          {"stamp_ns",b.stamp},{"ttl_ns",b.ttl},{"provenance",provenance_name(b.provenance)},{"observations",std::move(obs)},{"relations",std::move(relations)}};
 }
 std::string dump(const Json &j,std::size_t limit) {
   auto s=j.dump();
@@ -152,4 +168,4 @@ Snapshot decode_snapshot(const std::string &s) {
   }
   return validator.snapshot(now);
 }
-}  // namespace semantic_map
+}  // namespace semantic_transport

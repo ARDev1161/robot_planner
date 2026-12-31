@@ -1,4 +1,5 @@
 #pragma once
+#include <semantic_map/store.hpp>
 
 #include <array>
 #include <cstdint>
@@ -10,7 +11,7 @@
 #include <variant>
 #include <vector>
 
-namespace semantic_map {
+namespace semantic_transport {
 
 // Nanoseconds in one explicitly selected clock/session. Never mix epochs.
 using Time = std::int64_t;
@@ -47,6 +48,7 @@ struct Batch {
   Time ttl;
   std::vector<Observation> observations;
   std::vector<Relation> relations;
+  ::semantic_map::Provenance provenance{::semantic_map::Provenance::Declared};
 };
 struct Limits {
   std::size_t sources = 32;
@@ -63,13 +65,16 @@ struct Snapshot {
 };
 
 // Full replacement per source; no inference, classification or identity fusion.
-// Snapshot handles are immutable and remain valid after later updates.
+// Canonical shared record snapshots are immutable; compatibility DTOs are
+// reconstructed only for transport/projection, not retained as a second store.
 // One Store per map/clock session; advance_map invalidates all old batches.
 class Store {
 public:
   explicit Store(MapEpoch map, Limits limits = {});
   Result replace(Batch batch, Time now);
   Snapshot snapshot(Time now) const;
+  ::semantic_map::Snapshot canonical_snapshot(Time now) const;
+  std::vector<std::pair<std::string,std::uint64_t>> active_keys(Time now) const;
   bool advance_map(MapEpoch map);
 
 private:
@@ -79,11 +84,15 @@ private:
   struct SourceState {
     std::uint64_t sequence;
     Time stamp;
-    std::shared_ptr<const Batch> payload;
+    Time ttl;
+    ::semantic_map::Provenance provenance;
+    bool active;
   };
   void prune_expired(Time now) const;
+  void advance_clock(Time now) const;
+  std::unique_ptr<::semantic_map::Store> records_;
   mutable std::map<std::string, SourceState> batches_;
   mutable Time high_water_ = 0;
 };
 
-}  // namespace semantic_map
+}  // namespace semantic_transport

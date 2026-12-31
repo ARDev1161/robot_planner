@@ -1,4 +1,4 @@
-#include "semantic_map/pddl_projection.hpp"
+#include "semantic_transport/pddl_projection.hpp"
 
 #include <cmath>
 #include <map>
@@ -6,7 +6,7 @@
 #include <stdexcept>
 #include <tuple>
 
-namespace semantic_map {
+namespace semantic_transport {
 namespace {
 bool symbol(const std::string &s) {
   if(s.empty() || s.size()>256 || s.front()<'a' || s.front()>'z') return false;
@@ -93,4 +93,4 @@ Projection project_pddl(const Snapshot &snapshot,const MapEpoch &expected,
   return out;
 }
 
-}  // namespace semantic_map
+}  // namespace semantic_transport

@@ -41,7 +41,7 @@ def main():
                         "geometry":{"type":"point","position":[i,0,0]}})
             rels.extend([{"subject":id,"predicate":"located_in","target":"zone_conf","confidence":.95},
                          {"subject":id,"predicate":"assigned_surface","target":"seat_alt" if move and i==4 else f"seat_{i}","confidence":.95}])
-        return {"schema":1,"map":epoch.copy(),"source":"mock_vision","sequence":seq,"stamp_ns":now(),"ttl_ns":ttl,"observations":obs,"relations":rels}
+        return {"schema":1,"map":epoch.copy(),"source":"mock_vision","provenance":"simulated","sequence":seq,"stamp_ns":now(),"ttl_ns":ttl,"observations":obs,"relations":rels}
     def wait(test,timeout=12, republish=None):
         end=time.monotonic()+timeout
         while time.monotonic()<end:

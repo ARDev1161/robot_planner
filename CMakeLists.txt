@@ -275,9 +275,12 @@ if(BUILD_TESTING)
   endif()
 endif()
 
-add_subdirectory(semantic_map)
-install(TARGETS semantic_map semantic_map_pddl ARCHIVE DESTINATION lib)
-install(DIRECTORY semantic_map/include/ DESTINATION include)
+option(ROBOT_PLANNER_ENABLE_SEMANTIC_MAP "Build optional Semantic Map transport and PDDL projection" OFF)
+if(ROBOT_PLANNER_ENABLE_SEMANTIC_MAP)
+  add_subdirectory(semantic_map)
+  install(TARGETS semantic_map_pddl ARCHIVE DESTINATION lib)
+  install(DIRECTORY semantic_map/include/ DESTINATION include)
+endif()
 
 ament_package()
 

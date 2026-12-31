@@ -1,6 +1,6 @@
 # Semantic Map
 
-A robot-independent C++17 **observation container**. Sensors and perception
+A ROS/PDDL transport adapter for the independent C++17 **semantic_map** observation container. Sensors and perception
 nodes retain ownership of transforms, identity tracking, classification and
 fusion. The map does not contain a neural network or infer affordances.
 
@@ -21,7 +21,7 @@ monotonic sequence, observation timestamp and TTL (nanoseconds in one clock
 session), exact map identity/revision/frame, entities, and explicit relations.
 Entity geometry supports a point, axis-aligned 3D box or point cloud, with
 confidence and optional positional covariance. Unknown classes are retained.
-Expired payloads are freed when the container is serviced; the bounded
+The independent canonical library owns immutable observations and relations. The transport retains only source sequence/TTL/provenance metadata and reconstructs compatibility DTOs transiently on publication. The canonical identity field is a reported reference, not an implicit declaration of entity ownership. Unweighted v1 point clouds retain each point with equal relative weight; this does not claim probability mass. Optional batch provenance (observed/estimated/simulated/declared) defaults to declared for older producers. Expired payloads are freed when the container is serviced; the bounded
 source watermark remains, preventing replays. Snapshots own immutable data.
 
 The separate PDDL projector uses an explicit producer/class mapping and
@@ -35,7 +35,8 @@ in an independent producer.
 ## Native build/test
 
 ```sh
-cmake -S semantic_map -B build/semantic_map -DCMAKE_BUILD_TYPE=Release
+cmake -S semantic_map -B build/semantic_map -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH=/path/to/installed/semantic_map
 cmake --build build/semantic_map
 ctest --test-dir build/semantic_map --output-on-failure
 ```
@@ -49,7 +50,7 @@ five-cup execution remains a separate milestone.
 
 ## ROS 2 transport (Jazzy)
 
-The ROS-enabled Robot Planner build adds two distinct nodes. Neither starts
+Install the canonical package at commit `24ff61812fb31a2243860967d3a95186decbbc49` and configure Robot Planner with `-DROBOT_PLANNER_ENABLE_SEMANTIC_MAP=ON`. The default build stays usable without this optional package. The ROS-enabled Robot Planner build adds two distinct nodes. Neither starts
 a classifier or controls actuators.
 
 | Topic | Type | Direction and contract |
@@ -104,3 +105,7 @@ feature/map-planning source with the G1 integration's existing PlanSys2 v4
 constructor compatibility change (`ProblemExpertClient(ClientNode::Interfaces(*this))`);
 the unmodified older constructor does not compile against that installed
 PlanSys2. The entire legacy Robot Planner package was not rebuilt here.
+
+## Backend grammar compatibility
+
+The llama.cpp server backend encodes underscores and hyphens in nonterminal rule names without changing quoted PDDL literals, character classes or comments. This leaves the Genie grammar generator unchanged. The two generated group-service diagnostics match byte-for-byte the grammar text already accepted by the pinned llama.cpp parser. The native regression also checks distinct rule names do not collide.

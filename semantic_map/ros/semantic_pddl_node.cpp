@@ -1,5 +1,5 @@
-#include "semantic_map/wire.hpp"
-#include "semantic_map/pddl_projection.hpp"
+#include "semantic_transport/wire.hpp"
+#include "semantic_transport/pddl_projection.hpp"
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <nlohmann/json.hpp>
@@ -7,7 +7,7 @@
 #include <sstream>
 #include <limits>
 
-namespace semantic_map {
+namespace semantic_transport {
 namespace {
 using Json=nlohmann::json;
 struct Context {
@@ -120,10 +120,10 @@ private:
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr input_,ctx_sub_;
   rclcpp::TimerBase::SharedPtr timer_;
 };
-}  // namespace semantic_map
+}  // namespace semantic_transport
 
 int main(int argc,char **argv) {
   rclcpp::init(argc,argv);
-  rclcpp::spin(std::make_shared<semantic_map::ProjectionNode>());
+  rclcpp::spin(std::make_shared<semantic_transport::ProjectionNode>());
   rclcpp::shutdown();
 }

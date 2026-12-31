@@ -1,9 +1,9 @@
-#include "semantic_map/wire.hpp"
+#include "semantic_transport/wire.hpp"
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <set>
 
-namespace semantic_map {
+namespace semantic_transport {
 class MapNode final : public rclcpp::Node {
 public:
   MapNode():Node("semantic_map") {
@@ -52,10 +52,10 @@ private:
     const auto t=now().nanoseconds();
     try {
       if(fault_)return;
+      // Watermark/expiry check does not traverse or copy point clouds.
+      auto keys=store_->active_keys(t);
+      if(published_ && last_revision_==epoch_.revision && keys==last_keys_) return;
       auto s=store_->snapshot(t);
-      std::vector<std::pair<std::string,std::uint64_t>> keys;
-      for(const auto &b:s.batches) keys.emplace_back(b->source,b->sequence);
-      if(published_ && last_revision_==s.map.revision && keys==last_keys_) return;
       std_msgs::msg::String msg;msg.data=encode_snapshot(s);
       output_->publish(msg);last_keys_=std::move(keys);last_revision_=s.map.revision;published_=true;
     } catch(const std::exception &e) {
@@ -76,10 +76,10 @@ private:
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr input_,epoch_sub_;
   rclcpp::TimerBase::SharedPtr timer_;
 };
-}  // namespace semantic_map
+}  // namespace semantic_transport
 
 int main(int argc,char **argv) {
   rclcpp::init(argc,argv);
-  rclcpp::spin(std::make_shared<semantic_map::MapNode>());
+  rclcpp::spin(std::make_shared<semantic_transport::MapNode>());
   rclcpp::shutdown();
 }

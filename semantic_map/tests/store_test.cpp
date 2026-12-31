@@ -1,8 +1,8 @@
-#include "semantic_map/store.hpp"
+#include "semantic_transport/store.hpp"
 #include <cassert>
 #include <cmath>
 #include <iostream>
-using namespace semantic_map;
+using namespace semantic_transport;
 
 Observation person(std::string id = "p1") {
   return {std::move(id), Kind::person, "person", Point{{1,2,0}}, .9, std::nullopt};
@@ -37,6 +37,15 @@ int main() {
   good.relations={{"p1","located_in","zone_4",.8}};
   assert(s.replace(good,11)==Result::accepted);
   assert(s.snapshot(11).batches.size()==3);
+  auto canonical=s.canonical_snapshot(11);
+  const auto &region=*canonical.observations.at({"new","p1"});
+  assert(region.position_covariance==good.observations[0].covariance);
+  assert(canonical.geometry.at("office")->map_revision==1);
+  assert(region.stamp.provenance==::semantic_map::Provenance::Declared);
+  const auto &sound=*canonical.observations.at({"audio","sound1"});
+  assert(std::get<::semantic_map::WeightedCloud>(sound.spatial).points.size()==2);
+  assert(std::get<::semantic_map::WeightedCloud>(sound.spatial).points[0].weight==1.);
+  assert(s.active_keys(11).size()==3);
   assert(s.replace(batch("fourth"),11)==Result::capacity);
   assert(s.snapshot(30).batches.size()==1);  // camera stamp 11, expires at 31
   assert(s.snapshot(31).batches.empty());
@@ -49,10 +58,11 @@ int main() {
   auto next=batch("camera",1,31); next.map.revision=2;
   assert(s.replace(next,31)==Result::accepted);
   assert(s.snapshot(31).map.revision==2);
+  assert(s.canonical_snapshot(31).geometry.at("office")->map_revision==2);
   // Expiry releases stored payload (unless an external immutable snapshot owns it).
   Store memory({"office",1,"map"});
   assert(memory.replace(batch(),10)==Result::accepted);
-  std::weak_ptr<const Batch> old=memory.snapshot(10).batches.front();
+  std::weak_ptr<const ::semantic_map::Observation> old=memory.canonical_snapshot(10).observations.at({"camera","p1"});
   assert(!old.expired());
   assert(memory.snapshot(30).batches.empty());
   assert(old.expired());

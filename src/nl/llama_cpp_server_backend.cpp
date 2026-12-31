@@ -17,6 +17,7 @@
 #include <pluginlib/class_list_macros.hpp>
 
 #include "robot_planner/nl/llm_backend.hpp"
+#include "robot_planner/nl/gbnf.hpp"
 
 namespace robot_planner::nl
 {
@@ -45,7 +46,7 @@ public:
     nlohmann::json body = {{"max_tokens", max_tokens}, {"temperature", 0.0},
       {"top_k", 1}, {"stream", false}, {"messages", nlohmann::json::array()}};
     if (!grammar.empty()) {
-      body["grammar"] = grammar;
+      body["grammar"] = normalize_gbnf_rule_names(grammar);
     }
     for (const auto & m : messages) {
       body["messages"].push_back({{"role", m.role}, {"content", m.content}});

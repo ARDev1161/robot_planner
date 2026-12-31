@@ -1,8 +1,8 @@
-#include "semantic_map/pddl_projection.hpp"
+#include "semantic_transport/pddl_projection.hpp"
 #include <algorithm>
 #include <cassert>
 #include <iostream>
-using namespace semantic_map;
+using namespace semantic_transport;
 using robot_planner::Fragment;
 
 bool has(const std::vector<robot_planner::nl::Fact> &f, const robot_planner::nl::Fact &v) {

@@ -1,4 +1,4 @@
-#include "semantic_map/store.hpp"
+#include "semantic_transport/store.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -8,7 +8,7 @@
 #include <type_traits>
 #include <utility>
 
-namespace semantic_map {
+namespace semantic_transport {
 namespace {
 bool name(const std::string &v) { return !v.empty() && v.size() <= 256; }
 bool probability(double v) { return std::isfinite(v) && 0 <= v && v <= 1; }
@@ -66,10 +66,12 @@ bool fresh(const Batch &b,Time now) {
 }
 }  // namespace
 
-Store::Store(MapEpoch map, Limits limits):map_(std::move(map)),limits_(limits) {
+Store::Store(MapEpoch map, Limits limits):map_(std::move(map)),limits_(limits),
+  records_(std::make_unique<::semantic_map::Store>()) {
   if (!epoch(map_) || !limits_.sources || !limits_.observations_per_source ||
       !limits_.points_per_source || !limits_.relations_per_source || limits_.max_ttl<=0)
     throw std::invalid_argument("invalid map epoch or limits");
+  records_->put(::semantic_map::GeometryReference{map_.id,map_.revision,map_.frame,{},{}});
 }
 
 Result Store::replace(Batch batch,Time now) {
@@ -79,7 +81,8 @@ Result Store::replace(Batch batch,Time now) {
   prune_expired(now);
   if(!same(batch.map,map_)) return Result::wrong_map;
   if(!name(batch.source) || !batch.sequence || batch.stamp<0 ||
-      batch.stamp>now || batch.ttl<=0 || batch.ttl>limits_.max_ttl) return Result::invalid;
+      batch.stamp>now || batch.ttl<=0 || batch.ttl>limits_.max_ttl ||
+      batch.stamp>std::numeric_limits<Time>::max()-batch.ttl) return Result::invalid;
   if(!fresh(batch,now)) return Result::expired;
   const auto old=batches_.find(batch.source);
   if(old!=batches_.end() && (batch.sequence<=old->second.sequence ||
@@ -98,24 +101,102 @@ Result Store::replace(Batch batch,Time now) {
     if(!name(r.subject) || !name(r.predicate) || !name(r.target) ||
        !probability(r.confidence)) return Result::invalid;
   }
-  auto source=batch.source;
-  const auto seq=batch.sequence; const auto stamp=batch.stamp;
-  batches_[source]={seq,stamp,std::make_shared<const Batch>(std::move(batch))};
+  namespace core=::semantic_map;
+  const auto &source=batch.source;
+  core::Stamp stamp{source,batch.map.frame,"ros",batch.stamp,batch.stamp+batch.ttl,batch.provenance};
+  core::SourceRecords replacement; replacement.source=source;
+  auto xyz=[](const Vec3& p){return core::Vec3{p[0],p[1],p[2]};};
+  for(auto &o:batch.observations) {
+    core::SpatialValue spatial=std::visit([&](const auto &v)->core::SpatialValue {
+      using T=std::decay_t<decltype(v)>;
+      if constexpr(std::is_same_v<T,Point>) return core::Point{xyz(v.position),{}};
+      else if constexpr(std::is_same_v<T,Box>) return core::Aabb{xyz(v.min),xyz(v.max)};
+      else {
+        core::WeightedCloud cloud;cloud.points.reserve(v.points.size());
+        for(const auto &p:v.points) cloud.points.push_back({xyz(p),1.});
+        return cloud; // relative weights; v1 wire has no measured weights
+      }
+    },o.geometry);
+    // A sensor's reported identity is not authoritative entity ownership.
+    // No fusion or implicit declaration; multiple sources may report the
+    // same identity in independently owned observations.
+    replacement.observations.push_back({o.id,stamp,"semantic_transport_v1",o.id,
+        std::move(spatial),o.confidence,{{"reported_kind",static_cast<std::int64_t>(o.kind)},
+        {"reported_label",std::move(o.label)}},o.covariance});
+  }
+  std::size_t index=0;
+  for(auto &r:batch.relations)
+    replacement.relations.push_back({std::to_string(index++),std::move(r.predicate),
+      std::move(r.subject),std::move(r.target),stamp,r.confidence,{}});
+  // Stage the small transport watermark index before mutating the core.
+  auto next=batches_;
+  next[source]={batch.sequence,batch.stamp,batch.ttl,batch.provenance,true};
+  try {records_->replace_source(std::move(replacement));}
+  catch(const std::invalid_argument&) {return Result::invalid;}
+  batches_.swap(next);
   return Result::accepted;
 }
 
 void Store::prune_expired(Time now) const {
-  for(auto &entry:batches_) if(entry.second.payload && !fresh(*entry.second.payload,now))
-    entry.second.payload.reset();
+  for(auto &entry:batches_) {
+    auto &state=entry.second;
+    if(state.active && now-state.stamp>=state.ttl) {
+      ::semantic_map::SourceRecords empty;empty.source=entry.first;
+      records_->replace_source(std::move(empty));
+      state.active=false;
+    }
+  }
 }
 
-Snapshot Store::snapshot(Time now) const {
-  std::lock_guard<std::mutex> g(mutex_);
+void Store::advance_clock(Time now) const {
   if(now<0 || now<high_water_) throw std::invalid_argument("clock moved backwards; use a new session");
   high_water_=now;
   prune_expired(now);
+}
+
+::semantic_map::Snapshot Store::canonical_snapshot(Time now) const {
+  std::lock_guard<std::mutex> g(mutex_);advance_clock(now);
+  return records_->snapshot();
+}
+std::vector<std::pair<std::string,std::uint64_t>> Store::active_keys(Time now) const {
+  std::lock_guard<std::mutex> g(mutex_);advance_clock(now);
+  std::vector<std::pair<std::string,std::uint64_t>> keys;
+  for(const auto &entry:batches_) if(entry.second.active) keys.emplace_back(entry.first,entry.second.sequence);
+  return keys;
+}
+
+Snapshot Store::snapshot(Time now) const {
+  std::lock_guard<std::mutex> g(mutex_);advance_clock(now);
+  namespace core=::semantic_map;
+  const auto records=records_->snapshot();
   Snapshot result{map_,now,{}};
-  for(const auto &entry:batches_) if(entry.second.payload) result.batches.push_back(entry.second.payload);
+  auto xyz=[](const core::Vec3& p){return Vec3{p.x,p.y,p.z};};
+  for(const auto &entry:batches_) {
+    const auto &source=entry.first;const auto &state=entry.second;
+    if(!state.active)continue;
+    Batch b{map_,source,state.sequence,state.stamp,state.ttl,{},{},state.provenance};
+    for(auto it=records.observations.lower_bound({source,""});
+        it!=records.observations.end()&&it->first.first==source;++it) {
+      const auto &o=*it->second;
+      auto geometry=std::visit([&](const auto &v)->Geometry {
+        using T=std::decay_t<decltype(v)>;
+        if constexpr(std::is_same_v<T,core::Point>)return Point{xyz(v.position)};
+        else if constexpr(std::is_same_v<T,core::Aabb>)return Box{xyz(v.min),xyz(v.max)};
+        else if constexpr(std::is_same_v<T,core::WeightedCloud>) {
+          Cloud cloud;cloud.points.reserve(v.points.size());
+          for(const auto &p:v.points)cloud.points.push_back(xyz(p.position));
+          return cloud;
+        } else throw std::logic_error("canonical record is not expressible in v1 wire");
+      },o.spatial);
+      b.observations.push_back({o.id,static_cast<Kind>(std::get<std::int64_t>(o.attributes.at("reported_kind"))),
+        std::get<std::string>(o.attributes.at("reported_label")),std::move(geometry),o.confidence.value(),o.position_covariance});
+    }
+    for(auto it=records.relations.lower_bound({source,""});
+        it!=records.relations.end()&&it->first.first==source;++it) {
+      const auto &r=*it->second;b.relations.push_back({r.subject_id,r.predicate,r.target_id,r.confidence.value()});
+    }
+    result.batches.push_back(std::make_shared<const Batch>(std::move(b)));
+  }
   return result;
 }
 
@@ -123,9 +204,12 @@ bool Store::advance_map(MapEpoch map) {
   std::lock_guard<std::mutex> g(mutex_);
   if(!epoch(map) || map.id!=map_.id || map.frame!=map_.frame ||
       map.revision<=map_.revision) return false;
+  auto next=std::make_unique<::semantic_map::Store>();
+  next->put(::semantic_map::GeometryReference{map.id,map.revision,map.frame,{},{}});
   map_=std::move(map);
+  records_=std::move(next);
   batches_.clear();
   return true;
 }
 
-}  // namespace semantic_map
+}  // namespace semantic_transport
