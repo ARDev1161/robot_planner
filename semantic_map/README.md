@@ -44,5 +44,63 @@ The tests compile the real existing PDDL merger/parser, without ROS, GPU or
 robot hardware. The roster regression uses mocked upstream observations:
 five people become four, and one recipient changes seat. Invalid,
 ambiguous, stale and wrong-map observations are excluded. The native
-contract is verified; a ROS transport, live PlanSys2 execution and a
-physical five-cup demonstration remain separate milestones.
+contract and ROS transport/aggregator contract are verified; live physical
+five-cup execution remains a separate milestone.
+
+## ROS 2 transport (Jazzy)
+
+The ROS-enabled Robot Planner build adds two distinct nodes. Neither starts
+a classifier or controls actuators.
+
+| Topic | Type | Direction and contract |
+|---|---|---|
+| /semantic_map/batch | std_msgs/msg/String | Input, reliable volatile; a complete source-owned, schema-1 JSON batch |
+| /semantic_map/epoch | std_msgs/msg/String | Input, reliable transient-local; explicit map owner epoch |
+| /semantic_map/snapshot | std_msgs/msg/String | Output, reliable transient-local; immutable snapshot serialized only after a batch/expiry/epoch change |
+| /semantic_map/planning_context | std_msgs/msg/String | Input to projector, reliable transient-local; exact map epoch, stamp, TTL, authoritative external object/type IDs |
+| /pddl/semantic_map | std_msgs/msg/String | Output from projector; configured PDDL objects and init facts, including replacement with an empty fragment when expired |
+
+Use the node with an explicit map ID and allowlist, e.g.:
+
+```sh
+ros2 run robot_planner semantic_map_node --ros-args \
+  -p map_id:=office_a -p allowed_sources:="[camera, audio, lidar]"
+ros2 run robot_planner semantic_pddl_node --ros-args -p config_file:=/path/to/projection.json
+```
+
+Add `/pddl/semantic_map` to the aggregator's `fragment_topics`.
+Do not run the projector until the map owner emits a matching planning
+context. This is an explicit integration contract, not an automatic
+MapAnnotator epoch publisher. The context must be refreshed within its TTL.
+All timing is in the same ROS clock session; a clock reset needs restart.
+Producers must publish periodically, with a new sequence and current stamp.
+
+Example batch (stamp_ns must be actual ROS time, not this illustrative value):
+
+```json
+{"schema":1,"map":{"id":"office_a","revision":1,"frame":"map"},"source":"camera","sequence":1,"stamp_ns":123,"ttl_ns":2000000000,"observations":[{"id":"person_1","kind":"person","label":"person","geometry":{"type":"box","min":[1,2,0],"max":[1.5,2.5,1.8]},"confidence":0.93}],"relations":[{"subject":"person_1","predicate":"located_in","target":"zone_19","confidence":0.95}]}
+```
+
+The transport is a bounded interoperability layer (1 MiB/batch, 16 MiB/snapshot,
+up to eight configured producers), not a high-rate raw point cloud transport.
+It preserves geometric clouds as observations, but a typed binary or
+shared-memory transport can replace JSON without changing the container or
+projection. The source names are claims, not cryptographic authentication.
+A crashed projector cannot retract its last latched PDDL fragment; a live
+production system requires a supervisor/aggregator freshness contract
+before using it for autonomous commands. In-process expiration and
+map-revision handling are tested with actual ROS 2 and the aggregator.
+
+Enable the optional ROS test with `-DSEMANTIC_MAP_ROS_TESTS=ON` in a sourced
+Jazzy build. The test assumes an isolated ROS domain (161); no hardware.
+The standalone wire codec test is enabled when nlohmann_json is available.
+
+Verification on 31 December 2026: standalone CTest 3/3 (GCC 14.2,
+-Wall -Wextra -Wpedantic -Werror), live Jazzy test with actual aggregator
+and simulated observations passed five-to-four recipients, changed seat,
+source replay rejection, batch expiry, context expiry, old-map rejection
+and new-revision admission. The aggregator was built from the exact
+feature/map-planning source with the G1 integration's existing PlanSys2 v4
+constructor compatibility change (`ProblemExpertClient(ClientNode::Interfaces(*this))`);
+the unmodified older constructor does not compile against that installed
+PlanSys2. The entire legacy Robot Planner package was not rebuilt here.

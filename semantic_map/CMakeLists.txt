@@ -34,3 +34,45 @@ if(BUILD_TESTING)
     endif()
   endforeach()
 endif()
+
+# JSON/ROS transport is optional for standalone container builds.
+if(NOT TARGET nlohmann_json::nlohmann_json)
+  find_package(nlohmann_json QUIET)
+endif()
+if(TARGET nlohmann_json::nlohmann_json)
+  add_library(semantic_map_wire STATIC src/wire.cpp)
+  target_link_libraries(semantic_map_wire PUBLIC semantic_map nlohmann_json::nlohmann_json)
+  if(BUILD_TESTING)
+    add_executable(semantic_map_wire_test tests/wire_test.cpp)
+    target_link_libraries(semantic_map_wire_test PRIVATE semantic_map_wire)
+    add_test(NAME semantic_map_wire COMMAND semantic_map_wire_test)
+    if(MSVC)
+      target_compile_options(semantic_map_wire_test PRIVATE /UNDEBUG)
+    else()
+      target_compile_options(semantic_map_wire_test PRIVATE -UNDEBUG)
+    endif()
+  endif()
+endif()
+
+if(TARGET robot_planner_nl)
+  add_executable(semantic_map_node ros/semantic_map_node.cpp)
+  target_link_libraries(semantic_map_node semantic_map_wire)
+  ament_target_dependencies(semantic_map_node rclcpp std_msgs)
+  add_executable(semantic_pddl_node ros/semantic_pddl_node.cpp)
+  target_link_libraries(semantic_pddl_node semantic_map_wire semantic_map_pddl)
+  ament_target_dependencies(semantic_pddl_node rclcpp std_msgs)
+  install(TARGETS semantic_map_node semantic_pddl_node DESTINATION lib/robot_planner)
+  install(TARGETS semantic_map_wire ARCHIVE DESTINATION lib)
+  option(SEMANTIC_MAP_ROS_TESTS "Run isolated ROS2 semantic map integration test" OFF)
+  if(BUILD_TESTING AND SEMANTIC_MAP_ROS_TESTS)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME semantic_map_ros_contract COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/ros_contract.py
+      --store $<TARGET_FILE:semantic_map_node>
+      --projection $<TARGET_FILE:semantic_pddl_node>
+      --aggregator $<TARGET_FILE:pddl_aggregator>
+      --output ${CMAKE_CURRENT_BINARY_DIR}/ros-contract)
+    set_tests_properties(semantic_map_ros_contract PROPERTIES TIMEOUT 90
+      ENVIRONMENT "ROS_DOMAIN_ID=161")
+  endif()
+endif()

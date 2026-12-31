@@ -1,0 +1,99 @@
+"""Live ROS2 transport/aggregator contract, no perception or robot motion."""
+import argparse, json, pathlib, subprocess, time
+import rclpy
+from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
+from std_msgs.msg import String
+
+def main():
+    p=argparse.ArgumentParser()
+    for k in ("store","projection","aggregator","output"):
+        p.add_argument("--"+k,type=pathlib.Path,required=True)
+    a=p.parse_args();a.output.mkdir(parents=True,exist_ok=True)
+    epoch={"id":"test_office","revision":1,"frame":"map"}
+    domain="(define (domain office) (:requirements :typing) (:types person zone surface) (:predicates (person_at ?p - person ?z - zone) (recipient_surface ?p - person ?s - surface)))"
+    d=a.output/"domain.pddl";d.write_text(domain)
+    classes=[{"source":"mock_vision","kind":"person","label":"person","pddl_type":"person"}]
+    relations=[{"source":"mock_vision","predicate":"located_in","pddl_predicate":"person_at","single_target":True},
+               {"source":"mock_vision","predicate":"assigned_surface","pddl_predicate":"recipient_surface","single_target":True}]
+    config=a.output/"projection.json";config.write_text(json.dumps({"classes":classes,"relations":relations,"min_confidence":.8}))
+    static=[["zone_conf","zone"]]+[[f"seat_{i}","surface"] for i in range(1,6)]+[["seat_alt","surface"]]
+    fragment="(:objects "+" ".join(f"{n} - {t}" for n,t in static)+") (:init)"
+    rclpy.init();node=rclpy.create_node("semantic_map_contract")
+    q=QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE,durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    pubs={name:node.create_publisher(String,name,q) for name in ("/semantic_map/batch","/semantic_map/epoch","/semantic_map/planning_context","/pddl/map")}
+    seen=[]; snapshots=[]; sub=node.create_subscription(String,"/pddl/problem",lambda m:seen.append(m.data),q)
+    sub2=node.create_subscription(String,"/semantic_map/snapshot",lambda m:snapshots.append(json.loads(m.data)),q)
+    params=lambda *args:["--ros-args",*sum((["-p",v] for v in args),[])]
+    commands=[
+        [str(a.store.resolve()),*params("map_id:=test_office","allowed_sources:=[mock_vision]")],
+        [str(a.projection.resolve()),*params(f"config_file:={config.resolve()}")],
+        [str(a.aggregator.resolve()),*params(f"domain_file:={d.resolve()}","type_map:=[zone:zone]",
+                "sync_problem_expert:=false","fragment_topics:=[/pddl/map,/pddl/semantic_map]",f"problem_output_file:={a.output.resolve()/'problem.pddl'}")]]
+    procs=[];logs=[]
+    def send(topic,data):pubs[topic].publish(String(data=data if isinstance(data,str) else json.dumps(data)))
+    def now():return node.get_clock().now().nanoseconds
+    def context():return {"schema":1,"map":epoch,"stamp_ns":now(),"ttl_ns":30_000_000_000,"objects":static}
+    def batch(n,seq,ttl=10_000_000_000,move=False):
+        obs=[];rels=[]
+        for i in range(1,n+1):
+            id=f"person_{i}"
+            obs.append({"id":id,"kind":"person","label":"person","confidence":.95,
+                        "geometry":{"type":"point","position":[i,0,0]}})
+            rels.extend([{"subject":id,"predicate":"located_in","target":"zone_conf","confidence":.95},
+                         {"subject":id,"predicate":"assigned_surface","target":"seat_alt" if move and i==4 else f"seat_{i}","confidence":.95}])
+        return {"schema":1,"map":epoch.copy(),"source":"mock_vision","sequence":seq,"stamp_ns":now(),"ttl_ns":ttl,"observations":obs,"relations":rels}
+    def wait(test,timeout=12, republish=None):
+        end=time.monotonic()+timeout
+        while time.monotonic()<end:
+            for child in procs:
+                if child.poll() is not None:raise RuntimeError(f"child exited {child.args[0]}")
+            if republish:republish()
+            rclpy.spin_once(node,timeout_sec=.1)
+            if seen and test(seen[-1]):return seen[-1]
+        raise RuntimeError("contract timeout; last problem: "+str(seen[-1:] ))
+    try:
+        for i,cmd in enumerate(commands):
+            log=(a.output/f"node-{i}.log").open("w");logs.append(log)
+            procs.append(subprocess.Popen(cmd,stdout=log,stderr=subprocess.STDOUT))
+        send("/pddl/map",fragment)
+        send("/semantic_map/planning_context",context())
+        b=batch(5,1,ttl=15_000_000_000)
+        r=wait(lambda s:"(recipient_surface person_5 seat_5)" in s,republish=lambda:send("/semantic_map/batch",b))
+        (a.output/"five.pddl").write_text(r)
+        (a.output/"five-observations.json").write_text(json.dumps(b,indent=2))
+        assert "(person_at person_1 zone_conf)" in r
+        b2=batch(4,2,move=True,ttl=3_000_000_000)
+        r=wait(lambda s:"(recipient_surface person_4 seat_alt)" in s and "person_5" not in s,republish=lambda:send("/semantic_map/batch",b2))
+        (a.output/"four.pddl").write_text(r)
+        (a.output/"four-observations.json").write_text(json.dumps(b2,indent=2))
+        # A stale sequence cannot resurrect an older fifth recipient.
+        send("/semantic_map/batch",b);end=time.monotonic()+.5
+        while time.monotonic()<end:rclpy.spin_once(node,timeout_sec=.1)
+        assert "person_5" not in seen[-1]
+        r=wait(lambda s:"person_1" not in s and "zone_conf - zone" in s)
+        (a.output/"expired.pddl").write_text(r)
+        epoch["revision"]=2
+        send("/semantic_map/epoch",{"schema":1,"map":epoch})
+        send("/semantic_map/planning_context",context())
+        b3=batch(5,1);b3["map"]["revision"]=1
+        send("/semantic_map/batch",b3);end=time.monotonic()+.5
+        while time.monotonic()<end:rclpy.spin_once(node,timeout_sec=.1)
+        assert "person_5" not in seen[-1]
+        b4=batch(1,1)
+        wait(lambda s:"(person_at person_1 zone_conf)" in s,republish=lambda:send("/semantic_map/batch",b4))
+        # Even a still-valid observation must not survive expired map context.
+        c=context();c["ttl_ns"]=1_000_000_000
+        send("/semantic_map/planning_context",c)
+        wait(lambda s:"person_1" not in s and "zone_conf - zone" in s)
+        send("/semantic_map/planning_context",context())
+        wait(lambda s:"(person_at person_1 zone_conf)" in s)
+        (a.output/"result.json").write_text(json.dumps({"context_expiry_removed":True,"scope":"live ROS2, actual aggregator, mocked perception; no physical motion","five":5,"four":4,"seat_changed":True,"expired_removed":True,"old_revision_rejected":True,"new_revision_accepted":True},indent=2))
+        print("LIVE SEMANTIC MAP ROS CONTRACT PASSED",flush=True)
+    finally:
+        for child in reversed(procs):child.terminate()
+        for child in procs:
+            try:child.wait(timeout=5)
+            except subprocess.TimeoutExpired:child.kill();child.wait()
+        for log in logs:log.close()
+        node.destroy_node();rclpy.shutdown()
+if __name__=="__main__":main()
