@@ -263,6 +263,11 @@ ament_export_dependencies(rclcpp pluginlib nlohmann_json)
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  find_package(Python3 QUIET COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME nl_prompt_context COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/test/test_nl_prompt_context.py $<TARGET_FILE:nl_prompt>)
+  endif()
   ament_add_gtest(test_nl test/test_nl.cpp)
   if(TARGET test_nl)  # not created when gtest is missing
     target_compile_definitions(test_nl PRIVATE TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

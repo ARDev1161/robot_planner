@@ -48,3 +48,14 @@ The translated response is a candidate only: being a known speaker/group
 does not prove that the command actually addresses it. Scope admission
 after inference remains mandatory. 27/27 native NL/merge/zone tests passed
 after these additions.
+
+The offline `nl_prompt` exporter accepts optional `translation_context`
+with `type`, `goals` (predicate/description/optional parameter_type),
+`roster` and `speaker`. It emits the exact inference prompt and grammar
+from the production Translator; this is for training/evaluation only.
+It preserves the first translation prompt even when a later clarification
+call happens. The ordinary no-context output format is unchanged.
+
+Process-level test passed 6/6: exact group prompt/grammar, invalid roster,
+absent group, individual request with no group, original navigation path,
+and original first-pass prompt for an unknown multi-location utterance.
