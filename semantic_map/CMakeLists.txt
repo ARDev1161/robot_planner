@@ -99,7 +99,10 @@ if(TARGET robot_planner_nl)
   add_executable(semantic_pddl_node ros/semantic_pddl_node.cpp)
   target_link_libraries(semantic_pddl_node semantic_map_wire semantic_map_pddl)
   ament_target_dependencies(semantic_pddl_node rclcpp std_msgs)
-  install(TARGETS semantic_map_node semantic_pddl_node DESTINATION lib/robot_planner)
+  add_executable(semantic_service_probe ros/service_translation_probe.cpp)
+  target_link_libraries(semantic_service_probe semantic_service_translation semantic_map_wire CURL::libcurl)
+  ament_target_dependencies(semantic_service_probe rclcpp std_srvs)
+  install(TARGETS semantic_map_node semantic_pddl_node semantic_service_probe DESTINATION lib/robot_planner)
   install(TARGETS semantic_transport semantic_map_wire semantic_service_translation ARCHIVE DESTINATION lib)
   option(SEMANTIC_MAP_ROS_TESTS "Run isolated ROS2 semantic map integration test" OFF)
   if(BUILD_TESTING AND SEMANTIC_MAP_ROS_TESTS)
@@ -108,6 +111,15 @@ if(TARGET robot_planner_nl)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/ros_snapshot_service.py --store $<TARGET_FILE:semantic_map_node>)
     set_tests_properties(semantic_map_ros_snapshot_service PROPERTIES TIMEOUT 30
       ENVIRONMENT "ROS_DOMAIN_ID=164")
+    add_test(NAME semantic_map_ros_service_translation COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/ros_service_translation.py
+      --store $<TARGET_FILE:semantic_map_node>
+      --projection $<TARGET_FILE:semantic_pddl_node>
+      --aggregator $<TARGET_FILE:pddl_aggregator>
+      --probe $<TARGET_FILE:semantic_service_probe>
+      --output ${CMAKE_CURRENT_BINARY_DIR}/ros-service-translation)
+    set_tests_properties(semantic_map_ros_service_translation PROPERTIES TIMEOUT 120
+      ENVIRONMENT "ROS_DOMAIN_ID=165")
     add_test(NAME semantic_map_ros_contract COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/ros_contract.py
       --store $<TARGET_FILE:semantic_map_node>

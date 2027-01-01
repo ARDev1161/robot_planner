@@ -116,3 +116,23 @@ successful; clock/session failures fail closed and invalidate the topics.
 A real ROS2 loopback test passed with advancing timestamps, compact current
 observation and automatic expiry. No new physical service run is implied.
 
+
+An optional one-shot `semantic_service_probe PROFILE.json REQUEST.json` now
+reads the actual map snapshot service and PDDL Aggregator domain/problem
+services before inference, and repeats the read after a positive candidate.
+Each aggregate read is bracketed by two compact snapshot service responses;
+a changed map epoch or relevant source version rejects the read. The request
+must come from the independent resolver and contains the map epoch, scoped
+target, expected count (optional), issued time and exact source versions;
+the probe reconstructs and compares the binding rather than accepting a
+model-generated roster. It uses the existing guarded llama-server HTTP client
+with explicit context capacity and produces only a JSON intermediate result
+plus the actual domain/problem used. It has no goal publisher.
+
+Ten live ROS2 cases with real map, projector, aggregator, Translator and curl
+passed: five recipients, four recipients, individual, wrong scope, count
+conflict, membership changing during generation, stale old resolution,
+same-count stale source revision, capability revoked during generation and
+no capability before generation. Generation itself was a controlled HTTP
+fixture, not Qwen inference. The current physical executor still requires
+concrete grounding and final admission before a goal can be submitted.
