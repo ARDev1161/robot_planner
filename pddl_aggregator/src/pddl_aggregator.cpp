@@ -26,6 +26,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <type_traits>
 
 #include "robot_planner/fragment_lease.hpp"
 #include "robot_planner/nl/text.hpp"
@@ -35,6 +36,15 @@ namespace robot_planner
 {
 
 using json = nlohmann::json;
+
+// Jazzy PlanSys2 releases exist with both client constructor interfaces.
+// Keep the legacy behavior where available; newer clients share this node.
+template<class Client,class Node>
+std::shared_ptr<Client> makeProblemExpertClient(Node &node) {
+  if constexpr(std::is_default_constructible_v<Client>) return std::make_shared<Client>();
+  else return std::make_shared<Client>(node.shared_from_this());
+}
+
 
 static std::string readFile(const std::string & path)
 {
@@ -141,14 +151,17 @@ public:
             if(unchanged) {
               if(!lease_clocks_.at(topic).accept(lease.issued,lease.until,now().nanoseconds(),steadyNow()))
                 throw std::invalid_argument("stale, replayed or invalid fragment lease");
+              rememberProjection(topic,lease);
               return;
             }
             auto fragment=Fragment::fromPddl(topic,lease.fragment);
             if(!lease_clocks_.at(topic).accept(lease.issued,lease.until,now().nanoseconds(),steadyNow()))
               throw std::invalid_argument("stale, replayed or invalid fragment lease");
+            projection_bindings_.erase(topic);
             leased_payloads_[topic]=std::move(lease.fragment);
             fragments_[topic]=std::move(fragment);
             refresh();
+            rememberProjection(topic,lease);
           } catch(const std::exception &e) {
             RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),2000,"fragment lease rejected: %s",e.what());
           }
@@ -196,6 +209,16 @@ public:
             res->message = res->success ? merged_.pddl : "Problem PDDL not available yet.";
           }));
     }
+    services_.push_back(create_service<std_srvs::srv::Trigger>("/pddl/get_world",
+        [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>,
+               std::shared_ptr<std_srvs::srv::Trigger::Response> res) {
+          expireLeases();
+          res->success=!merged_.pddl.empty();
+          if(!res->success) {res->message="Problem PDDL not available yet.";return;}
+          // Domain, problem and lease metadata are read in the same callback.
+          res->message=json{{"schema",1},{"domain",domain_text_},{"problem",merged_.pddl},
+            {"projection_bindings",projection_bindings_}}.dump();
+        }));
     if (sync_) {
       sync_timer_ = create_wall_timer(std::chrono::seconds(1), [this]() {syncProblemExpert();});
     }
@@ -207,6 +230,11 @@ private:
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
       std::chrono::steady_clock::now().time_since_epoch()).count();
   }
+  void rememberProjection(const std::string &topic,const FragmentLease &lease) {
+    if(lease.projection)projection_bindings_[topic]={{"issued_ns",lease.issued},
+      {"valid_until_ns",lease.until},{"projection",projectionBindingJson(*lease.projection)}};
+    else projection_bindings_.erase(topic);
+  }
   bool pruneLeases() {
     if(lease_clocks_.empty())return false;
     const auto t=now().nanoseconds(),steady=steadyNow();
@@ -215,6 +243,7 @@ private:
       if(!clock.active(t,steady)) {
         changed=fragments_.erase(topic)>0||changed;
         leased_payloads_.erase(topic);
+        projection_bindings_.erase(topic);
       }
     }
     return changed;
@@ -268,7 +297,7 @@ private:
       return;
     }
     if (!problem_expert_) {
-      problem_expert_ = std::make_shared<plansys2::ProblemExpertClient>();
+      problem_expert_ = makeProblemExpertClient<plansys2::ProblemExpertClient>(*this);
     }
     std::map<std::string, std::string> objects(merged_.objects.begin(), merged_.objects.end());
     std::set<std::string> facts;
@@ -328,6 +357,7 @@ private:
   std::map<std::string, Fragment> fragments_;
   std::map<std::string, FragmentLeaseClock> lease_clocks_;
   std::map<std::string, std::string> leased_payloads_;
+  std::map<std::string, json> projection_bindings_;
   MergedProblem merged_;
   std::set<std::string> reported_;
   bool sync_ = true;
@@ -352,4 +382,5 @@ int main(int argc, char ** argv)
   rclcpp::shutdown();
   return 0;
 }
+
 

@@ -24,5 +24,22 @@ int main(){
  for(auto malformed:{R"({"schema":1,"issued_ns":1.5,"valid_until_ns":2,"fragment":"x"})",R"({"schema":2,"issued_ns":1,"valid_until_ns":2,"fragment":"x"})",R"({"schema":1,"issued_ns":18446744073709551615,"valid_until_ns":2,"fragment":"x"})"}){
   bool rejected=false;try{decodeFragmentLease(malformed);}catch(const std::exception&){rejected=true;}assert(rejected);
  }
+ ProjectionBinding binding{"office","map",7,9*s,20*s,{"affordance","inventory","vision"},
+   {{"inventory",2,9*s,3*s},{"vision",3,9*s,3*s}}};
+ auto versioned=encodeFragmentLease("(:objects) (:init)",10*s,11*s,binding);
+ auto v=decodeFragmentLease(versioned);
+ assert(v.projection&&projectionBindingJson(*v.projection)==projectionBindingJson(binding));
+ auto provenance_rejected=[&](auto mutate){
+   auto json=nlohmann::json::parse(versioned);mutate(json);
+   try{(void)decodeFragmentLease(json.dump());return false;}catch(const std::exception&){return true;}
+ };
+ assert(provenance_rejected([](auto& j){j["projection"]["map"]["revision"]=0;}));
+ assert(provenance_rejected([](auto& j){j["projection"]["source_versions"][0][0]="unknown";}));
+ assert(provenance_rejected([](auto& j){j["projection"]["sources"].push_back("vision");}));
+ assert(provenance_rejected([](auto& j){j["projection"]["source_versions"][0][3]=1;}));
+ assert(provenance_rejected([](auto& j){j["projection"]["source_versions"][0][2]=11*s;}));
+ assert(provenance_rejected([](auto& j){j["projection"]["context_valid_until_ns"]=10*s;}));
+ assert(!d.projection);
  std::cout<<"Fragment lease replay, expiry and clock contracts passed\n";
 }
+

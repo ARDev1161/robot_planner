@@ -136,3 +136,43 @@ same-count stale source revision, capability revoked during generation and
 no capability before generation. Generation itself was a controlled HTTP
 fixture, not Qwen inference. The current physical executor still requires
 concrete grounding and final admission before a goal can be submitted.
+
+
+### Atomic aggregate provenance (semantic projection)
+
+An earlier live regression demonstrated the gap between a fresh map snapshot
+and the asynchronously projected PDDL aggregate: the resolver had vision
+sequence 2 (a person moved), while the aggregator still had sequence 1
+facts. The old probe produced a positive intermediate goal using the old
+location. Merely reading the current map before and after reading PDDL did
+not prove that the PDDL came from that map.
+
+The optional projector parameter `versioned_lease: true` adds schema-2
+provenance to its existing leased fragment stream. Schema 1 remains the
+default and is still accepted. Schema 2 declares map epoch, context lease,
+configured projection sources (including absent sources) and their current
+ordered source versions. The aggregator associates provenance with exactly
+the accepted fragment, updates it even on an unchanged-PDDL heartbeat
+without re-merging the map, and removes it on expiry. Its new
+`/pddl/get_world` Trigger returns domain, problem and active projection
+metadata atomically in one callback.
+
+The strict service probe profile specifies `required_projection_topic`
+and `required_projection_sources`. The two map snapshots bracketing the
+atomic aggregate must match both the declared projection versions and
+the independent resolver context. Required sources must be actively
+represented. Missing, expired or older projection metadata refuses
+inference or subsequent lowering, including changed inventory sources
+that are not recipient-identity sources. Legacy profiles are unchanged.
+The one-shot probe still never publishes to the goal gateway.
+
+The test deliberately stopped the projection process while a person moved:
+old unversioned route returned a positive goal; the versioned route
+refused with the source-version mismatch. It recovered after projection
+resumed; even unchanged PDDL at a new vision revision has refreshed
+provenance. A separate inventory update during inference is rejected.
+15 live cases pass with real ROS nodes and controlled HTTP generation,
+as do the original fragment lease tests and genuine PlanSys2
+problem-expert crash-retirement test. Stable identity/semantic-equivalence
+refresh across continuously changing perception revisions remains a
+separate policy decision; current admission is deliberately conservative.

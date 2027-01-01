@@ -4,6 +4,7 @@
 #include "semantic_transport/wire.hpp"
 #include "robot_planner/nl/llama_chat_client.hpp"
 #include "robot_planner/nl/gbnf.hpp"
+#include "robot_planner/fragment_lease.hpp"
 
 #include <rclcpp/rclcpp.hpp>
 #include <std_srvs/srv/trigger.hpp>
@@ -78,29 +79,66 @@ Versions versions(const Snapshot& snapshot,const std::set<std::string>& relevant
 struct ReadWorld {
   ServiceWorld world;
   std::string domain,problem;
+  Json projection_binding=nullptr;
 };
 class LiveReader {
 public:
-  LiveReader(rclcpp::Node::SharedPtr node,std::set<std::string> relevant)
-  : node_(std::move(node)),relevant_(std::move(relevant)) {
+  LiveReader(rclcpp::Node::SharedPtr node,std::set<std::string> relevant,std::string required_topic,
+             std::vector<std::string> required_sources)
+  : node_(std::move(node)),relevant_(std::move(relevant)),required_topic_(std::move(required_topic)),
+    required_sources_(std::move(required_sources)) {
+    if(required_topic_.empty()!=required_sources_.empty())
+      throw std::invalid_argument("versioned projection topic and required sources must be configured together");
     snapshot_=node_->create_client<Trigger>("/semantic_map/get_planning_snapshot");
-    domain_=node_->create_client<Trigger>("/pddl/get_domain");
-    problem_=node_->create_client<Trigger>("/pddl/get_problem");
+    if(required_topic_.empty()) {
+      domain_=node_->create_client<Trigger>("/pddl/get_domain");
+      problem_=node_->create_client<Trigger>("/pddl/get_problem");
+    } else {
+      world_=node_->create_client<Trigger>("/pddl/get_world");
+    }
   }
   ReadWorld read() {
     const auto before=decode_snapshot(call(snapshot_));
-    auto domain=call(domain_);
-    auto problem=call(problem_);
+    std::string domain,problem;
+    Json metadata=nullptr;
+    if(world_) {
+      const auto aggregate=Json::parse(call(world_));
+      if(aggregate.at("schema")!=1)throw std::invalid_argument("unsupported aggregate world schema");
+      domain=aggregate.at("domain");problem=aggregate.at("problem");
+      const auto &bindings=aggregate.at("projection_bindings");
+      if(!bindings.contains(required_topic_))
+        throw std::invalid_argument("versioned semantic projection missing or expired");
+      metadata=bindings.at(required_topic_);
+    } else {
+      domain=call(domain_);problem=call(problem_);
+    }
     auto after=decode_snapshot(call(snapshot_));
     if(epoch(before.map)!=epoch(after.map)||after.at<before.at||
        versions(before,relevant_)!=versions(after,relevant_))
       throw std::invalid_argument("map or request sources changed during aggregate read");
+    const auto now=node_->now().nanoseconds();
+    if(world_) {
+      const auto issued=robot_planner::leaseTime(metadata.at("issued_ns"));
+      const auto until=robot_planner::leaseTime(metadata.at("valid_until_ns"));
+      const auto binding=robot_planner::parseProjectionBinding(metadata.at("projection"),issued,until);
+      if(issued>now||now>=until||binding.map_id!=after.map.id||binding.frame!=after.map.frame||
+         binding.map_revision!=after.map.revision)
+        throw std::invalid_argument("semantic projection lease or map epoch not current");
+      const std::set<std::string> sources(binding.sources.begin(),binding.sources.end());
+      for(const auto &name:required_sources_) {
+        if(!sources.count(name)||std::none_of(binding.source_versions.begin(),binding.source_versions.end(),
+             [&](const auto &v){return std::get<0>(v)==name;}))
+          throw std::invalid_argument("required projection source absent");
+      }
+      if(binding.source_versions!=versions(before,sources)||binding.source_versions!=versions(after,sources))
+        throw std::invalid_argument("aggregate projection source versions differ from live map");
+    }
     const auto part=nl::parseProblemPart(problem);
     auto parsed=nl::parseDomain(domain);
     if(part.objects.empty()||parsed.predicates.empty())
       throw std::invalid_argument("invalid or empty live aggregate");
-    return {{std::move(parsed),part.objects,part.facts,std::move(after),node_->now().nanoseconds()},
-      std::move(domain),std::move(problem)};
+    return {{std::move(parsed),part.objects,part.facts,std::move(after),now},
+      std::move(domain),std::move(problem),std::move(metadata)};
   }
 private:
   std::string call(const rclcpp::Client<Trigger>::SharedPtr& client) {
@@ -118,7 +156,9 @@ private:
   }
   rclcpp::Node::SharedPtr node_;
   std::set<std::string> relevant_;
-  rclcpp::Client<Trigger>::SharedPtr snapshot_,domain_,problem_;
+  std::string required_topic_;
+  std::vector<std::string> required_sources_;
+  rclcpp::Client<Trigger>::SharedPtr snapshot_,domain_,problem_,world_;
 };
 
 ServiceRequest admit(const Json& req,const GroupConfig& cfg,const ServiceWorld& world) {
@@ -162,7 +202,8 @@ int main(int argc,char** argv) {
     for(const auto& c:cfg.member_classes)relevant.insert(c.source);
     if(req.at("scope")=="group")relevant.insert(cfg.group_source);
     auto node=std::make_shared<rclcpp::Node>("semantic_service_probe");
-    LiveReader reader(node,relevant);
+    LiveReader reader(node,relevant,config.value("required_projection_topic",std::string{}),
+      config.value("required_projection_sources",std::vector<std::string>{}));
     auto initial=reader.read();
     auto request=admit(req,cfg,initial.world);
     const auto& llm=config.at("llm");
@@ -186,7 +227,9 @@ int main(int argc,char** argv) {
       output["domain"]=latest.domain;output["problem"]=latest.problem;
       output["map"]=epoch(latest.world.snapshot.map);
       output["source_versions"]=request.binding.source_versions;
+      output["admitted_recipients"]=request.binding.groups.begin()->second;
       output["snapshot_ns"]=latest.world.snapshot.at;
+      if(!latest.projection_binding.is_null())output["projection_binding"]=latest.projection_binding;
       output["valid_until_ns"]=request.binding.valid_until;
     }
   } catch(const std::exception& e) {
@@ -197,3 +240,4 @@ int main(int argc,char** argv) {
   rclcpp::shutdown();
   return code;
 }
+

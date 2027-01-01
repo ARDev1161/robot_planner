@@ -8,6 +8,7 @@
 #include <fstream>
 #include <sstream>
 #include <limits>
+#include <set>
 
 namespace semantic_transport {
 namespace {
@@ -38,7 +39,7 @@ Context context(const std::string &text) {
     throw std::invalid_argument("invalid planning context");
   Context result{{m.at("id"),nonnegative(m.at("revision")),m.at("frame")},ns(j.at("stamp_ns")),ns(j.at("ttl_ns")),{}};
   if(result.map.id.empty()||result.map.frame.empty()||!result.map.revision||
-     result.ttl<=0||result.ttl>60'000'000'000LL)throw std::invalid_argument("invalid planning context epoch/TTL");
+     result.ttl<=0||result.ttl>60'000'000'000LL||result.stamp>std::numeric_limits<Time>::max()-result.ttl)throw std::invalid_argument("invalid planning context epoch/TTL");
   for(const auto &p:j.at("objects")) {
     if(!p.is_array()||p.size()!=2)throw std::invalid_argument("expected object/type pair");
     result.objects.emplace_back(p[0].get<std::string>(),p[1].get<std::string>());
@@ -76,9 +77,16 @@ std::string fragment(const robot_planner::Fragment &f) {
 class ProjectionNode final: public rclcpp::Node {
 public:
   ProjectionNode():Node("semantic_pddl"),cfg_(config(declare_parameter<std::string>("config_file",""))) {
+    std::set<std::string> sources;
+    for(const auto &r:cfg_.classes)sources.insert(r.source);
+    for(const auto &r:cfg_.relations)sources.insert(r.source);
+    projection_sources_.assign(sources.begin(),sources.end());
     auto qos=rclcpp::QoS(1).reliable().transient_local();
     output_=create_publisher<std_msgs::msg::String>("/pddl/semantic_map",qos);
     const auto lease_topic=declare_parameter<std::string>("lease_output_topic","");
+    versioned_lease_=declare_parameter<bool>("versioned_lease",false);
+    if(versioned_lease_&&(lease_topic.empty()||projection_sources_.empty()))
+      throw std::invalid_argument("versioned lease requires a leased topic and projection sources");
     if(!lease_topic.empty()) {
       if(lease_topic=="/pddl/semantic_map")throw std::invalid_argument("leased topic must differ from raw topic");
       lease_output_=create_publisher<std_msgs::msg::String>(lease_topic,qos);
@@ -107,6 +115,7 @@ private:
   void publish() {
     auto t=now().nanoseconds();
     robot_planner::Fragment f{"semantic_map",{},{}};
+    std::optional<robot_planner::ProjectionBinding> binding;
     auto lease_duration=robot_planner::fragment_lease_max_ns;
     if(t<last_observed_time_)lease_fault_=true;
     last_observed_time_=t;
@@ -118,7 +127,17 @@ private:
           active.batches.push_back(b);
           lease_duration=std::min(lease_duration,b->ttl-(t-b->stamp));
         }
-        f=project_pddl(active,ctx_->map,cfg_,ctx_->objects).fragment;
+        auto projected=project_pddl(active,ctx_->map,cfg_,ctx_->objects);
+        f=std::move(projected.fragment);
+        if(versioned_lease_&&projected.current&&!projection_sources_.empty()) {
+          robot_planner::ProjectionBinding proof{active.map.id,active.map.frame,active.map.revision,
+            ctx_->stamp,ctx_->stamp+ctx_->ttl,projection_sources_,{}};
+          for(const auto &b:active.batches)
+            if(std::binary_search(projection_sources_.begin(),projection_sources_.end(),b->source))
+              proof.source_versions.emplace_back(b->source,b->sequence,b->stamp,b->ttl);
+          std::sort(proof.source_versions.begin(),proof.source_versions.end());
+          binding=std::move(proof);
+        }
       }
     }catch(const std::exception &e){
       RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),2000,"projection rejected: %s",e.what());
@@ -129,12 +148,17 @@ private:
     if(lease_output_&&!lease_fault_&&t>=0&&lease_duration>0&&
        t<=std::numeric_limits<Time>::max()-lease_duration&&t>last_lease_stamp_) {
       const auto until=t+lease_duration;
-      if(changed||last_lease_stamp_<0||t-last_lease_stamp_>=250'000'000||until<last_lease_until_) {
-        std_msgs::msg::String lease;
-        lease.data=robot_planner::encodeFragmentLease(msg.data,t,until);
-        if(lease.data.size()<=robot_planner::fragment_lease_wire_limit) {
-          lease_output_->publish(lease);
-          last_lease_stamp_=t;last_lease_until_=until;
+      const auto provenance=binding?robot_planner::projectionBindingJson(*binding).dump():std::string{};
+      if(changed||provenance!=last_binding_||last_lease_stamp_<0||t-last_lease_stamp_>=250'000'000||until<last_lease_until_) {
+        try {
+          std_msgs::msg::String lease;
+          lease.data=robot_planner::encodeFragmentLease(msg.data,t,until,binding);
+          if(lease.data.size()<=robot_planner::fragment_lease_wire_limit) {
+            lease_output_->publish(lease);
+            last_lease_stamp_=t;last_lease_until_=until;last_binding_=provenance;
+          }
+        } catch(const std::exception &e) {
+          RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),2000,"projection binding rejected: %s",e.what());
         }
       }
     }
@@ -142,9 +166,10 @@ private:
   ProjectionConfig cfg_;
   std::optional<Context> ctx_;
   std::optional<Snapshot> snapshot_;
-  std::string last_;
+  std::string last_,last_binding_;
+  std::vector<std::string> projection_sources_;
   Time last_lease_stamp_=-1,last_lease_until_=0,last_observed_time_=-1;
-  bool lease_fault_=false;
+  bool lease_fault_=false,versioned_lease_=false;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr output_,lease_output_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr input_,ctx_sub_;
   rclcpp::TimerBase::SharedPtr timer_;
@@ -156,4 +181,5 @@ int main(int argc,char **argv) {
   rclcpp::spin(std::make_shared<semantic_transport::ProjectionNode>());
   rclcpp::shutdown();
 }
+
 

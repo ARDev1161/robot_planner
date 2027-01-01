@@ -6,6 +6,7 @@ import http.server
 import json
 import pathlib
 import subprocess
+import signal
 import threading
 import time
 import rclpy
@@ -34,22 +35,25 @@ def main():
     p=argparse.ArgumentParser()
     for key in ("store","projection","aggregator","probe","output"):
         p.add_argument("--"+key,type=pathlib.Path,required=True)
+    p.add_argument("--legacy-red",action="store_true",help="negative demonstration with old unversioned nodes")
     a=p.parse_args();out=a.output.resolve();out.mkdir(parents=True,exist_ok=True)
     d=out/"domain.pddl"
     d.write_text("""(define (domain office) (:requirements :typing)
-      (:types person robot zone)
+      (:types person robot zone item)
       (:predicates (person_at ?p - person ?z - zone) (can_carry ?r - robot)
-        (can_brew ?r - robot) (at ?r - robot ?z - zone)))""")
-    classes=[dict(source="vision",kind="person",label="person",pddl_type="person")]
+        (can_brew ?r - robot) (at ?r - robot ?z - zone) (item_at ?i - item ?z - zone)))""")
+    classes=[dict(source="vision",kind="person",label="person",pddl_type="person"),
+      dict(source="inventory",kind="object",label="cup",pddl_type="item")]
     (out/"projection.json").write_text(json.dumps(dict(classes=classes,relations=[
-        dict(source="vision",predicate="located_in",pddl_predicate="person_at",single_target=True)],min_confidence=.8)))
+        dict(source="vision",predicate="located_in",pddl_predicate="person_at",single_target=True),
+        dict(source="inventory",predicate="located_in",pddl_predicate="item_at",single_target=True)],min_confidence=.8)))
     epoch=dict(id="office",revision=1,frame="map")
     rclpy.init();node=rclpy.create_node("live_scoped_service_fixture")
     q=QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE,durability=DurabilityPolicy.TRANSIENT_LOCAL)
     bq=QoSProfile(depth=16,reliability=ReliabilityPolicy.RELIABLE,durability=DurabilityPolicy.TRANSIENT_LOCAL)
     pubs={t:node.create_publisher(String,t,bq if t.endswith("/batch") else q) for t in
           ("/semantic_map/batch","/semantic_map/planning_context","/pddl/map","/pddl/capabilities")}
-    cli={k:node.create_client(Trigger,k) for k in ("/semantic_map/get_planning_snapshot","/pddl/get_problem")}
+    cli={k:node.create_client(Trigger,k) for k in ("/semantic_map/get_planning_snapshot","/pddl/get_problem")+(() if a.legacy_red else ("/pddl/get_world",))}
     goals=[];goal_sub=node.create_subscription(String,"/robot_planner/goal",lambda m:goals.append(m.data),10)
     def send(t,v):pubs[t].publish(String(data=v if isinstance(v,str) else json.dumps(v)))
     def now():return node.get_clock().now().nanoseconds
@@ -70,6 +74,11 @@ def main():
             rel=[dict(subject="audience",predicate="has_member",target=x,confidence=.95) for x in members]
         return dict(schema=1,map=epoch,source=source,sequence=seq,stamp_ns=stamp,ttl_ns=30_000_000_000,
                     provenance="simulated",observations=obs,relations=rel)
+    def inventory(seq,zone):
+        return dict(schema=1,map=epoch,source="inventory",sequence=seq,stamp_ns=now(),ttl_ns=30_000_000_000,
+          provenance="simulated",observations=[dict(id="cup_1",kind="object",label="cup",
+          confidence=.95,geometry=dict(type="point",position=[0,0,0]))],
+          relations=[dict(subject="cup_1",predicate="located_in",target=zone,confidence=.95)])
     def wait_snapshot(source,seq):
         end=time.monotonic()+5
         while time.monotonic()<end:
@@ -84,6 +93,16 @@ def main():
             if test(s):return s
             time.sleep(.02)
         raise RuntimeError("aggregate not updated")
+    def wait_projection(seq,source="vision"):
+        if a.legacy_red:return
+        end=time.monotonic()+5
+        while time.monotonic()<end:
+            world=json.loads(read("/pddl/get_world"))
+            metadata=world["projection_bindings"].get("/pddl/semantic_map_lease")
+            if metadata and any(v[0]==source and v[1]==seq for v in metadata["projection"]["source_versions"]):
+                return world
+            time.sleep(.02)
+        raise RuntimeError("versioned aggregate not updated")
     def resolution(snap,scope,member,count=None):
         relevant={"vision","dialogue"} if scope=="group" else {"vision"}
         request=dict(schema=1,text="Bring us cups" if scope=="group" else "Bring me a cup",
@@ -94,16 +113,16 @@ def main():
         return request
     def params(*vals):return ["--ros-args",*sum((["-p",v] for v in vals),[])]
     commands=[
-        [str(a.store.resolve()),*params("map_id:=office","allowed_sources:=[vision,dialogue]")],
-        [str(a.projection.resolve()),*params(f"config_file:={out/'projection.json'}")],
+        [str(a.store.resolve()),*params("map_id:=office","allowed_sources:=[vision,dialogue,inventory]")],
+        [str(a.projection.resolve()),*params(f"config_file:={out/'projection.json'}",*(() if a.legacy_red else ("lease_output_topic:=/pddl/semantic_map_lease","versioned_lease:=true")))],
         [str(a.aggregator.resolve()),*params(f"domain_file:={d}","type_map:=[zone:zone]",
-            "sync_problem_expert:=false","fragment_topics:=[/pddl/map,/pddl/capabilities,/pddl/semantic_map]")]]
+            "sync_problem_expert:=false",*(("fragment_topics:=[/pddl/map,/pddl/capabilities,/pddl/semantic_map]",) if a.legacy_red else ("fragment_topics:=[/pddl/map,/pddl/capabilities]","leased_fragment_topics:=[/pddl/semantic_map_lease]")))]]
     processes=[];logs=[]
     with http.server.ThreadingHTTPServer(("127.0.0.1",0),ReplyFixture) as server:
         server.calls=[];server.requested=threading.Event();server.release=threading.Event()
         th=threading.Thread(target=server.serve_forever,daemon=True);th.start()
         policy=dict(group=dict(source="dialogue",label="conversation_group",membership_predicate="has_member",
-                member_classes=classes,min_confidence=.8),
+                member_classes=[classes[0]],min_confidence=.8),
             translation=dict(context_type="person_group",recipient_type="person",services=[
                 dict(group_predicate="cup_delivered_group",individual_predicate="cup_delivered",
                      group_description="Deliver empty cups to group",individual_description="Deliver empty cup"),
@@ -112,12 +131,13 @@ def main():
                 goal_exposure=[dict(predicate=g,required_facts=[["can_carry","robot"]]+
                     ([["can_brew","robot"]] if g.startswith("tea") else []))
                     for g in ("cup_delivered_group","cup_delivered","tea_served_group","tea_served")]),
-            llm=dict(url=f"http://127.0.0.1:{server.server_port}",context_tokens=2048,timeout=12,qwen_no_think=True,
+            required_projection_topic="/pddl/semantic_map_lease",required_projection_sources=["vision","inventory"],llm=dict(url=f"http://127.0.0.1:{server.server_port}",context_tokens=2048,timeout=12,qwen_no_think=True,
                      extra={"chat_template_kwargs":{"enable_thinking":False}}),language="en")
         (out/"policy.json").write_text(json.dumps(policy))
         cases=[]
         def run(name,req,output,expected,mutation=None,expect_inference=True):
             server.calls.clear();server.requested.clear();server.release.clear();server.output=output
+            if not expect_inference:server.release.set()
             (out/f"{name}-request.json").write_text(json.dumps(req))
             log=(out/f"{name}.stderr").open("w")
             child=subprocess.Popen([str(a.probe.resolve()),str(out/"policy.json"),
@@ -147,15 +167,16 @@ def main():
                 log=(out/f"ros-{i}.log").open("w");logs.append(log)
                 processes.append(subprocess.Popen(cmd,stdout=log,stderr=subprocess.STDOUT))
             for c in cli.values():assert c.wait_for_service(timeout_sec=10)
-            send("/pddl/map","(:objects conference - zone robot - robot) (:init (at robot conference))")
+            send("/pddl/map","(:objects conference kitchen - zone robot - robot) (:init (at robot conference))")
             send("/pddl/capabilities","(:objects) (:init (can_carry robot))")
             send("/semantic_map/planning_context",dict(schema=1,map=epoch,stamp_ns=now(),ttl_ns=60_000_000_000,
-                objects=[["conference","zone"],["robot","robot"]]))
+                objects=[["conference","zone"],["kitchen","zone"],["robot","robot"]]))
             persons=[f"person_{i}" for i in range(1,6)]
             v=batch("vision",1,persons+["outsider"]);g=batch("dialogue",1,persons)
-            send("/semantic_map/batch",v);send("/semantic_map/batch",g)
+            send("/semantic_map/batch",v);send("/semantic_map/batch",g);send("/semantic_map/batch",inventory(1,"kitchen"))
             snap=wait_snapshot("dialogue",1);wait_snapshot("vision",1)
             wait_problem(lambda x:"(person_at outsider conference)" in x and "(can_carry robot)" in x)
+            wait_snapshot("inventory",1);wait_projection(1);wait_projection(1,"inventory")
             gp=resolution(snapshot(),"group","audience",5)
             expected="(and "+" ".join("(cup_delivered "+x+")" for x in persons)+")"
             run("five",gp,"(and (cup_delivered_group request_group))",expected)
@@ -175,6 +196,40 @@ def main():
             wait_snapshot("dialogue",3)
             run("same-count-stale-resolution",four,"(and (cup_delivered_group request_group))",None,expect_inference=False)
             four=resolution(snapshot(),"group","audience",4)
+            # The map has moved a person, but the frozen projector still
+            # advertises its earlier aggregate. A current resolver binding
+            # alone is insufficient; no inference may start from this world.
+            processes[1].send_signal(signal.SIGSTOP)
+            try:
+                changed=batch("vision",2,persons+["outsider"])
+                changed["relations"][0]["target"]="kitchen"
+                send("/semantic_map/batch",changed);wait_snapshot("vision",2)
+                fresh_resolution=resolution(snapshot(),"group","audience",4)
+                run("projection-stale",fresh_resolution,"(and (cup_delivered_group request_group))",None,expect_inference=False)
+            finally:
+                processes[1].send_signal(signal.SIGCONT)
+            wait_projection(2)
+            wait_problem(lambda x:"(person_at person_1 kitchen)" in x)
+            four=resolution(snapshot(),"group","audience",4)
+            run("projection-recovered",four,"(and (cup_delivered_group request_group))",expected4)
+            # An identical semantic fragment at a new source revision must
+            # update the provenance without a PDDL re-merge.
+            same=dict(changed,sequence=3,stamp_ns=now())
+            send("/semantic_map/batch",same);wait_snapshot("vision",3);wait_projection(3)
+            four=resolution(snapshot(),"group","audience",4)
+            run("same-fragment-new-version",four,"(and (cup_delivered_group request_group))",expected4)
+            def change_inventory_during_inference():
+                processes[1].send_signal(signal.SIGSTOP)
+                send("/semantic_map/batch",inventory(2,"conference"))
+                wait_snapshot("inventory",2)
+            try:
+                run("inventory-stale-during-inference",four,"(and (cup_delivered_group request_group))",
+                    None,change_inventory_during_inference)
+            finally:
+                processes[1].send_signal(signal.SIGCONT)
+            wait_projection(2,"inventory")
+            wait_problem(lambda x:"(item_at cup_1 conference)" in x)
+            run("inventory-projection-recovered",four,"(and (cup_delivered_group request_group))",expected4)
             def revoke():
                 send("/pddl/capabilities","(:objects) (:init)")
                 wait_problem(lambda x:"(can_carry robot)" not in x)
@@ -191,3 +246,4 @@ def main():
             server.release.set();server.shutdown();th.join()
             node.destroy_node();rclpy.shutdown()
 if __name__=="__main__":main()
+
