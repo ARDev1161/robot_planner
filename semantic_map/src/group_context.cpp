@@ -32,6 +32,33 @@ GroupContext binding(const Snapshot& snapshot,const std::vector<std::string>& re
   std::sort(out.source_versions.begin(),out.source_versions.end());
   return out;
 }
+void verify_binding(const GroupContext& admitted,const Snapshot& current,Time now) {
+  if(admitted.relevant_sources.empty()||!std::is_sorted(admitted.relevant_sources.begin(),admitted.relevant_sources.end())||
+     std::adjacent_find(admitted.relevant_sources.begin(),admitted.relevant_sources.end())!=admitted.relevant_sources.end())
+    throw std::invalid_argument("invalid group context dependency binding");
+  auto actual=binding(current,admitted.relevant_sources);
+  if(!same(admitted.map,actual.map)||actual.source_versions!=admitted.source_versions||
+     now<actual.stamp||now<admitted.stamp||now>=admitted.valid_until)
+    throw std::invalid_argument("group context no longer current");
+}
+std::pair<std::string,std::string> single_goal(const std::string& raw) {
+  if(raw.size()>1024)throw std::invalid_argument("oversize group goal");
+  static const std::regex form(R"(\s*\(\s*and\s+\(\s*([a-z][a-z0-9_-]*)\s+([a-z][a-z0-9_-]*)\s*\)\s*\)\s*)");
+  std::smatch match;
+  if(!std::regex_match(raw,match,form))
+    throw std::invalid_argument("unsupported scoped goal");
+  return {match[1].str(),match[2].str()};
+}
+
+std::string expand_members(const std::string& predicate,const std::vector<std::string>& members) {
+  std::string result="(and";
+  for(const auto& member:members) {
+    if(!symbol(member))throw std::invalid_argument("invalid member identity");
+    result+=" ("+predicate+" "+member+")";
+  }
+  return result+")";
+}
+
 }
 GroupContext group_context(const Snapshot& snapshot,const GroupConfig& config) {
   constexpr auto group_type="context_group";
@@ -88,25 +115,68 @@ std::string lower_group_goal(const std::string& raw,const GroupMacro& macro,
                              const GroupContext& admitted,const Snapshot& current,Time now) {
   if(!symbol(macro.macro_predicate)||!symbol(macro.member_predicate)||macro.macro_predicate==macro.member_predicate)
     throw std::invalid_argument("invalid group macro configuration");
-  if(admitted.relevant_sources.empty()||!std::is_sorted(admitted.relevant_sources.begin(),admitted.relevant_sources.end())||
-     std::adjacent_find(admitted.relevant_sources.begin(),admitted.relevant_sources.end())!=admitted.relevant_sources.end())
-    throw std::invalid_argument("invalid group context dependency binding");
-  auto actual=binding(current,admitted.relevant_sources);
-  if(!same(admitted.map,actual.map)||actual.source_versions!=admitted.source_versions||
-     now<actual.stamp||now<admitted.stamp||now>=admitted.valid_until)
-    throw std::invalid_argument("group context no longer current");
-  if(raw.size()>1024)throw std::invalid_argument("oversize group goal");
-  static const std::regex form(R"(\s*\(\s*and\s+\(\s*([a-z][a-z0-9_-]*)\s+([a-z][a-z0-9_-]*)\s*\)\s*\)\s*)");
-  std::smatch match;
-  if(!std::regex_match(raw,match,form)||match[1].str()!=macro.macro_predicate)
+  verify_binding(admitted,current,now);
+  const auto [predicate,target]=single_goal(raw);
+  if(predicate!=macro.macro_predicate)
     throw std::invalid_argument("unsupported group goal");
-  auto group=admitted.groups.find(match[2].str());
+  auto group=admitted.groups.find(target);
   if(group==admitted.groups.end()||group->second.empty())throw std::invalid_argument("unknown/empty group");
-  std::string result="(and";
-  for(const auto& member:group->second) {
-    if(!symbol(member))throw std::invalid_argument("invalid member identity");
-    result+=" ("+macro.member_predicate+" "+member+")";
+  return expand_members(macro.member_predicate,group->second);
+}
+
+ServiceRequest admit_service_group(const GroupContext& available,
+    const std::string& group_id,const std::string& translation_alias,
+    std::optional<std::size_t> expected_members) {
+  return {RecipientScope::group,
+    admit_group_request(available,group_id,translation_alias,expected_members)};
+}
+ServiceRequest admit_service_individual(const Snapshot& snapshot,
+    const std::vector<ClassRule>& member_classes,double minimum_confidence,
+    const std::string& resolved_id) {
+  if(!symbol(resolved_id)||member_classes.empty()||!qualify(minimum_confidence,0.))
+    throw std::invalid_argument("invalid individual request");
+  std::set<std::string> sources;
+  for(const auto& rule:member_classes) {
+    if(rule.source.empty())throw std::invalid_argument("empty individual member source");
+    sources.insert(rule.source);
   }
-  return result+")";
+  auto admitted=binding(snapshot,{sources.begin(),sources.end()});
+  ProjectionConfig projection;
+  projection.min_confidence=minimum_confidence;
+  projection.classes=member_classes;
+  const auto eligible=project_pddl(snapshot,snapshot.map,projection,{});
+  if(!eligible.current||std::none_of(eligible.fragment.objects.begin(),eligible.fragment.objects.end(),
+    [&](const auto& object){return object.first==resolved_id;}))
+    throw std::invalid_argument("individual request target not resolved");
+  admitted.groups.emplace(resolved_id,std::vector<std::string>{resolved_id});
+  return {RecipientScope::individual,std::move(admitted)};
+}
+std::string lower_service_goal(const std::string& raw,const std::vector<GroupMacro>& services,
+    const ServiceRequest& request,const Snapshot& current,Time now) {
+  verify_binding(request.binding,current,now);
+  if(request.binding.groups.size()!=1)
+    throw std::invalid_argument("request must bind exactly one recipient scope");
+  const auto [predicate,target]=single_goal(raw);
+  const auto& [id,roster]=*request.binding.groups.begin();
+  if(id!=target||roster.empty())
+    throw std::invalid_argument("goal changes resolved recipient");
+  std::set<std::string> predicates;
+  const GroupMacro* selected=nullptr;
+  for(const auto& service:services) {
+    if(!symbol(service.macro_predicate)||!symbol(service.member_predicate)||
+       !predicates.insert(service.macro_predicate).second||
+       !predicates.insert(service.member_predicate).second)
+      throw std::invalid_argument("ambiguous service policy");
+    if((request.scope==RecipientScope::group&&predicate==service.macro_predicate)||
+       (request.scope==RecipientScope::individual&&predicate==service.member_predicate))
+      selected=&service;
+  }
+  if(!selected)
+    throw std::invalid_argument("goal changes recipient scope or unsupported service");
+  if(request.scope==RecipientScope::group)
+    return expand_members(selected->member_predicate,roster);
+  if(roster.size()!=1||roster.front()!=target)
+    throw std::invalid_argument("individual binding is not a single target");
+  return "(and ("+predicate+" "+target+"))";
 }
 }

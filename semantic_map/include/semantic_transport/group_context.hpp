@@ -36,4 +36,20 @@ GroupContext admit_group_request(const GroupContext& available,
 // planner must then validate the expanded goal against the execution domain.
 std::string lower_group_goal(const std::string& raw,const GroupMacro& macro,
                              const GroupContext& admitted,const Snapshot& current,Time now);
+// A resolver independently selects a group or individual before inference.
+// The model can select a configured service, never redirect the recipient.
+enum class RecipientScope { group, individual };
+struct ServiceRequest {
+  RecipientScope scope;
+  GroupContext binding;
+};
+ServiceRequest admit_service_group(const GroupContext& available,
+    const std::string& group_id,const std::string& translation_alias,
+    std::optional<std::size_t> expected_members = std::nullopt);
+ServiceRequest admit_service_individual(const Snapshot& snapshot,
+    const std::vector<ClassRule>& member_classes,double minimum_confidence,
+    const std::string& resolved_id);
+std::string lower_service_goal(const std::string& raw,const std::vector<GroupMacro>& services,
+    const ServiceRequest& request,const Snapshot& current,Time now);
 }
+

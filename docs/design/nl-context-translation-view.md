@@ -75,3 +75,19 @@ the applied profile removes that predicate and reduces the exact Qwen
 prompt to 495/485 tokens. Selected goals are navigation, placement and
 individual/group cup delivery, with walk and measured hand capability
 facts required. No actual new inference or execution asserted.
+
+Scoped service admission now supports either a separately resolved group or
+individual. `admit_service_group` binds the selected group, local alias and
+optional explicit count. `admit_service_individual` requires an independently
+resolved identifier qualified by the configured observation classes; it binds
+the relevant identity sources, not unrelated group updates. These bindings are
+created from trusted snapshots in the consumer, never supplied by the LLM.
+`lower_service_goal` rechecks source versions, epoch and expiry, requires one
+configured unary service and the exact resolved target/scope, and expands a
+group into individual facts. It refuses a well-typed individual answer for a
+group request, a different known individual, a mixed conjunction and an
+ambiguous service mapping. The selected service type is still the model's
+responsibility. Returned individual service predicates may remain virtual:
+concrete world grounding and execution-domain validation are mandatory. Native
+C++ group test exercised these cases and retained the earlier group tests;
+no live model use or execution is implied.
