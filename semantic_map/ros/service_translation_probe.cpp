@@ -137,7 +137,7 @@ public:
     auto parsed=nl::parseDomain(domain);
     if(part.objects.empty()||parsed.predicates.empty())
       throw std::invalid_argument("invalid or empty live aggregate");
-    return {{std::move(parsed),part.objects,part.facts,std::move(after),now},
+    return {{std::move(parsed),part.objects,part.facts,std::move(after),now,domain},
       std::move(domain),std::move(problem),std::move(metadata)};
   }
 private:
@@ -161,12 +161,32 @@ private:
   rclcpp::Client<Trigger>::SharedPtr snapshot_,domain_,problem_,world_;
 };
 
-ServiceRequest admit(const Json& req,const GroupConfig& cfg,const ServiceWorld& world) {
+Versions resolver_versions(const Json& value,Time issued) {
+  if(!value.is_array()||value.empty()||value.size()>32)
+    throw std::invalid_argument("invalid resolver source versions");
+  Versions out;
+  std::set<std::string> names;
+  for(const auto& v:value) {
+    if(!v.is_array()||v.size()!=4)throw std::invalid_argument("invalid resolver source version");
+    const auto source=v.at(0).get<std::string>();
+    const auto stamp=time_ns(v.at(2)),ttl=time_ns(v.at(3));
+    if(source.empty()||!names.insert(source).second||stamp>issued||ttl<=0||
+       stamp>std::numeric_limits<Time>::max()-ttl||stamp+ttl<=issued)
+      throw std::invalid_argument("stale or ambiguous resolver source");
+    out.emplace_back(source,natural(v.at(1)),stamp,ttl);
+  }
+  std::sort(out.begin(),out.end());
+  return out;
+}
+ServiceRequest admit(const Json& req,const GroupConfig& cfg,const ServiceWorld& world,
+    const std::optional<ServiceEquivalencePolicy>& equivalent,bool& resolver_refresh) {
   if(req.at("schema")!=1||req.at("map")!=epoch(world.snapshot.map))
     throw std::invalid_argument("resolver map epoch differs");
   const auto issued=time_ns(req.at("issued_ns"));
-  if(issued>world.now||world.now-issued>30'000'000'000LL)
-    throw std::invalid_argument("stale resolver request");
+  if(issued>world.now||world.now-issued>30'000'000'000LL||
+    (equivalent&&(!equivalent->stable_identity_within_epoch||equivalent->max_elapsed_ns<=0||
+      equivalent->max_elapsed_ns>60'000'000'000LL||world.now-issued>equivalent->max_elapsed_ns)))
+    throw std::invalid_argument("stale resolver request or invalid refresh policy");
   ServiceRequest admitted;
   if(req.at("scope")=="group") {
     std::optional<std::size_t> count;
@@ -181,8 +201,29 @@ ServiceRequest admit(const Json& req,const GroupConfig& cfg,const ServiceWorld& 
       throw std::invalid_argument("group-only fields on individual request");
     admitted=admit_service_individual(world.snapshot,cfg.member_classes,cfg.minimum_confidence,req.at("target"));
   } else throw std::invalid_argument("unresolved recipient scope");
-  if(req.at("source_versions")!=Json(admitted.binding.source_versions))
-    throw std::invalid_argument("resolver binding is no longer current");
+  // Resolver may explicitly bind the original roster. Under the stable-ID
+  // policy only, a newer source version is acceptable before inference if
+  // the independently re-resolved physical group and exact roster agree.
+  const auto& roster=admitted.binding.groups.begin()->second;
+  if(req.contains("resolved_recipients")) {
+    auto resolved=req.at("resolved_recipients").get<std::vector<std::string>>();
+    std::sort(resolved.begin(),resolved.end());
+    if(resolved!=roster)throw std::invalid_argument("resolver roster differs from current recipients");
+  }
+  const auto old=resolver_versions(req.at("source_versions"),issued);
+  if(old!=admitted.binding.source_versions) {
+    if(!equivalent||!req.contains("resolved_recipients")||
+       old.size()!=admitted.binding.source_versions.size())
+      throw std::invalid_argument("resolver binding is no longer current");
+    for(std::size_t i=0;i<old.size();++i) {
+      const auto &[name,seq,stamp,ttl]=old[i];
+      const auto &[next_name,next_seq,next_stamp,next_ttl]=admitted.binding.source_versions[i];
+      if(name!=next_name||next_seq<seq||next_stamp<stamp||
+         (next_seq==seq&&(next_stamp!=stamp||next_ttl!=ttl)))
+        throw std::invalid_argument("resolver source rewound or reused a version");
+    }
+    resolver_refresh=true;
+  }
   validate_service_request(admitted,world.snapshot,world.now);
   return admitted;
 }
@@ -204,8 +245,20 @@ int main(int argc,char** argv) {
     auto node=std::make_shared<rclcpp::Node>("semantic_service_probe");
     LiveReader reader(node,relevant,config.value("required_projection_topic",std::string{}),
       config.value("required_projection_sources",std::vector<std::string>{}));
+    std::optional<ServiceEquivalencePolicy> equivalent;
+    if(config.contains("equivalent_refresh")) {
+      if(config.value("required_projection_topic",std::string{}).empty())
+        throw std::invalid_argument("equivalent refresh requires versioned aggregate provenance");
+      const auto &e=config.at("equivalent_refresh");
+      equivalent=ServiceEquivalencePolicy{cfg,e.at("stable_identity_within_epoch").get<bool>(),time_ns(e.at("max_elapsed_ns"))};
+    }
     auto initial=reader.read();
-    auto request=admit(req,cfg,initial.world);
+    bool resolver_refresh=false;
+    auto request=admit(req,cfg,initial.world,equivalent,resolver_refresh);
+    if(equivalent) {
+      equivalent->max_elapsed_ns-=initial.world.now-time_ns(req.at("issued_ns"));
+      if(equivalent->max_elapsed_ns<=0)throw std::invalid_argument("resolver request age exhausted");
+    }
     const auto& llm=config.at("llm");
     const auto context=natural(llm.at("context_tokens"));
     if(context==0||context>static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
@@ -219,20 +272,25 @@ int main(int argc,char** argv) {
     auto refresh=[&](){latest=reader.read();return latest.world;};
     const auto spec=nl::NlSpec::fromJson(config.value("nl_spec",Json::object()));
     const auto outcome=translate_service_request(generate,request,policy,initial.world,refresh,
-      spec,req.value("speaker",std::string{}),req.at("text"),config.value("language",std::string("en")));
+      spec,req.value("speaker",std::string{}),req.at("text"),config.value("language",std::string("en")),equivalent);
     output["translation"]=outcome.translation.toJson();
     output["rejection"]=outcome.rejection;
     if(outcome.recipient_goal) {
-      output["recipient_goal"]=*outcome.recipient_goal;
+      if(!outcome.admitted_request)throw std::runtime_error("missing final request binding");
       output["domain"]=latest.domain;output["problem"]=latest.problem;
       output["map"]=epoch(latest.world.snapshot.map);
-      output["source_versions"]=request.binding.source_versions;
-      output["admitted_recipients"]=request.binding.groups.begin()->second;
+      const auto &admitted=*outcome.admitted_request;
+      output["source_versions"]=admitted.binding.source_versions;
+      output["admitted_recipients"]=admitted.binding.groups.begin()->second;
+      output["semantic_refresh"]=outcome.semantic_refresh;
+      output["resolver_refresh"]=resolver_refresh;
       output["snapshot_ns"]=latest.world.snapshot.at;
       if(!latest.projection_binding.is_null())output["projection_binding"]=latest.projection_binding;
-      output["valid_until_ns"]=request.binding.valid_until;
+      output["valid_until_ns"]=admitted.binding.valid_until;
+      output["recipient_goal"]=*outcome.recipient_goal;
     }
   } catch(const std::exception& e) {
+    output["recipient_goal"]=nullptr;
     output["rejection"]=e.what();code=1;
   }
   std::cout<<output.dump()<<'\n';

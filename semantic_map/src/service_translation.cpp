@@ -58,10 +58,14 @@ ServiceTranslationOutcome translate_service_request(
     robot_planner::nl::GenerateFn generate,const ServiceRequest& request,
     const ServiceTranslationPolicy& policy,const ServiceWorld& initial,
     const ReadServiceWorld& read_current,robot_planner::nl::NlSpec spec,
-    const std::string& speaker,const std::string& command,const std::string& language) {
+    const std::string& speaker,const std::string& command,const std::string& language,
+    const std::optional<ServiceEquivalencePolicy>& equivalent) {
   ServiceTranslationOutcome outcome;
   try {
     if(!generate||!read_current)throw std::invalid_argument("missing service runtime");
+    if(equivalent&&(!equivalent->stable_identity_within_epoch||equivalent->max_elapsed_ns<=0||
+        equivalent->max_elapsed_ns>60'000'000'000LL))
+      throw std::invalid_argument("equivalent refresh requires explicit stable identity and bounded request age");
     // No external type remapping or persisted aliases are allowed in this
     // request-bound view. The real aggregate already provides domain types.
     if(!spec.type_map.empty())throw std::invalid_argument("service view requires authoritative domain types");
@@ -76,7 +80,26 @@ ServiceTranslationOutcome translate_service_request(
     auto current=read_current();
     if(current.now<initial.now||current.snapshot.at<initial.snapshot.at)
       throw std::invalid_argument("service world clock moved backward");
-    auto current_view=request_view(request,policy,current,speaker);
+    auto admitted=request;
+    if(equivalent) {
+      if(current.now-initial.now>equivalent->max_elapsed_ns)
+        throw std::invalid_argument("equivalent refresh request age exceeded");
+      try {
+        validate_service_request(admitted,current.snapshot,current.now);
+      } catch(const std::invalid_argument&) {
+        // Never reuse old observations/leases. This optional path is only
+        // an independent re-resolution in an identical symbolic world.
+        if(initial.domain_identity.empty()||initial.domain_identity!=current.domain_identity||
+           std::set<nl::Fact>(initial.positive_facts.begin(),initial.positive_facts.end())!=
+             std::set<nl::Fact>(current.positive_facts.begin(),current.positive_facts.end())||
+           std::set<std::pair<std::string,std::string>>(initial.objects.begin(),initial.objects.end())!=
+             std::set<std::pair<std::string,std::string>>(current.objects.begin(),current.objects.end()))
+          throw std::invalid_argument("symbolic world changed; cannot refresh request");
+        admitted=rebind_equivalent_service_request(request,equivalent->resolver,current.snapshot,current.now);
+        outcome.semantic_refresh=admitted.binding.source_versions!=request.binding.source_versions;
+      }
+    }
+    auto current_view=request_view(admitted,policy,current,speaker);
     const auto grammar=robot_planner::nl::buildGrammar(current_view.domain,current_view.objects,true,1);
     const std::map<std::string,std::string> objects(current_view.objects.begin(),current_view.objects.end());
     const auto validated=robot_planner::nl::validate_strict(outcome.translation.goal,current_view.domain,
@@ -85,13 +108,17 @@ ServiceTranslationOutcome translate_service_request(
       throw std::invalid_argument("candidate no longer valid in current service vocabulary");
     std::vector<GroupMacro> macros;
     for(const auto& service:policy.services)macros.push_back(service.predicates);
-    outcome.recipient_goal=lower_service_goal(*validated.goal,macros,request,current.snapshot,current.now);
+    outcome.recipient_goal=lower_service_goal(*validated.goal,macros,admitted,current.snapshot,current.now);
+    outcome.admitted_request=std::move(admitted);
   } catch(const std::exception& e) {
     outcome.rejection=e.what();
     outcome.translation.kind="invalid";
     outcome.translation.goal.clear();
     outcome.recipient_goal.reset();
+    outcome.admitted_request.reset();
+    outcome.semantic_refresh=false;
   }
   return outcome;
 }
 } // namespace semantic_transport
+

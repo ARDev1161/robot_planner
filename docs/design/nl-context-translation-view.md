@@ -176,3 +176,41 @@ as do the original fragment lease tests and genuine PlanSys2
 problem-expert crash-retirement test. Stable identity/semantic-equivalence
 refresh across continuously changing perception revisions remains a
 separate policy decision; current admission is deliberately conservative.
+
+### Optional equivalent refresh for continuously updated perception
+
+The strict exact-version policy remains the default. Continuous perception
+may advance source versions even when the symbolic situation is unchanged.
+For a deployment whose identity tracker guarantees that entity/group IDs
+are stable and never reused within a map epoch, an explicitly enabled
+`equivalent_refresh` profile may use a fresh equivalent binding:
+
+```json
+{"equivalent_refresh":{"stable_identity_within_epoch":true,"max_elapsed_ns":10000000000}}
+```
+
+This requires versioned aggregate provenance. Before inference, a stale
+resolver version can be refreshed only when the independently supplied
+`resolved_recipients` roster exactly matches the currently re-resolved
+original group/individual, map epoch and active source set, and source
+versions advance monotonically. The command age is bounded from resolver
+issue to final admission. No roster is accepted from model output.
+
+After inference, if the original recipient version binding is no longer
+current, the candidate may be re-bound only after fresh authoritative
+projection, exact unchanged domain text, identical typed object and
+positive fact sets (order independent), the same original physical group
+or individual and exact roster, identical relevant source set and
+monotonic source versions. The new admitted binding and expiry are
+returned, never the old expired lease. A real change in location, inventory,
+capability, roster, map epoch or a source rollback cannot be treated as
+equivalence. This policy relies on the stated upstream stable-ID contract;
+do not turn it on for a tracker that recycles IDs or silently changes
+identity, and never bypass the final execution-world check.
+
+Native tests now cover 38 controlled-generator checks. 21 live ROS cases
+pass, including a resolver version refreshed before generation, refusal
+when its original roster is missing or different, fresh equivalent
+vision update while generation is outstanding, and refusal when location
+or group members actually change. All strict/default cases still pass.
+HTTP responses remain controlled test data, not trained model results.

@@ -128,7 +128,7 @@ ServiceRequest admit_service_group(const GroupContext& available,
     const std::string& group_id,const std::string& translation_alias,
     std::optional<std::size_t> expected_members) {
   return {RecipientScope::group,
-    admit_group_request(available,group_id,translation_alias,expected_members)};
+    admit_group_request(available,group_id,translation_alias,expected_members),group_id};
 }
 ServiceRequest admit_service_individual(const Snapshot& snapshot,
     const std::vector<ClassRule>& member_classes,double minimum_confidence,
@@ -149,7 +149,7 @@ ServiceRequest admit_service_individual(const Snapshot& snapshot,
     [&](const auto& object){return object.first==resolved_id;}))
     throw std::invalid_argument("individual request target not resolved");
   admitted.groups.emplace(resolved_id,std::vector<std::string>{resolved_id});
-  return {RecipientScope::individual,std::move(admitted)};
+  return {RecipientScope::individual,std::move(admitted),resolved_id};
 }
 void validate_service_request(const ServiceRequest& request,const Snapshot& current,Time now) {
   verify_binding(request.binding,current,now);
@@ -166,6 +166,33 @@ void validate_service_request(const ServiceRequest& request,const Snapshot& curr
     throw std::invalid_argument("individual binding is not a single target");
   if(request.scope!=RecipientScope::group&&request.scope!=RecipientScope::individual)
     throw std::invalid_argument("invalid request scope");
+}
+ServiceRequest rebind_equivalent_service_request(const ServiceRequest& original,
+    const GroupConfig& config,const Snapshot& current,Time now) {
+  if(!symbol(original.resolved_target)||original.binding.groups.size()!=1||
+     !same(original.binding.map,current.map)||current.at<original.binding.stamp||now<current.at)
+    throw std::invalid_argument("cannot rebind original service recipient");
+  const auto& [alias,roster]=*original.binding.groups.begin();
+  if(roster.empty())throw std::invalid_argument("missing original roster");
+  ServiceRequest refreshed;
+  if(original.scope==RecipientScope::group)
+    refreshed=admit_service_group(group_context(current,config),original.resolved_target,alias,roster.size());
+  else if(original.scope==RecipientScope::individual)
+    refreshed=admit_service_individual(current,config.member_classes,config.minimum_confidence,original.resolved_target);
+  else throw std::invalid_argument("invalid service scope");
+  validate_service_request(refreshed,current,now);
+  if(refreshed.binding.groups!=original.binding.groups||
+     refreshed.binding.relevant_sources!=original.binding.relevant_sources||
+     refreshed.binding.source_versions.size()!=original.binding.source_versions.size())
+    throw std::invalid_argument("recipient roster or identity dependencies changed");
+  for(std::size_t i=0;i<original.binding.source_versions.size();++i) {
+    const auto &[name,seq,stamp,ttl]=original.binding.source_versions[i];
+    const auto &[next_name,next_seq,next_stamp,next_ttl]=refreshed.binding.source_versions[i];
+    if(name!=next_name||next_seq<seq||next_stamp<stamp||
+       (next_seq==seq&&(next_stamp!=stamp||next_ttl!=ttl)))
+      throw std::invalid_argument("recipient source rewound or reused a version");
+  }
+  return refreshed;
 }
 std::string lower_service_goal(const std::string& raw,const std::vector<GroupMacro>& services,
     const ServiceRequest& request,const Snapshot& current,Time now) {
@@ -194,3 +221,4 @@ std::string lower_service_goal(const std::string& raw,const std::vector<GroupMac
   return "(and ("+predicate+" "+target+"))";
 }
 }
+

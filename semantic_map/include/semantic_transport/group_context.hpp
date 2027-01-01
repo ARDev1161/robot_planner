@@ -42,6 +42,7 @@ enum class RecipientScope { group, individual };
 struct ServiceRequest {
   RecipientScope scope;
   GroupContext binding;
+  std::string resolved_target{}; // original physical group or individual, never model alias
 };
 ServiceRequest admit_service_group(const GroupContext& available,
     const std::string& group_id,const std::string& translation_alias,
@@ -51,7 +52,13 @@ ServiceRequest admit_service_individual(const Snapshot& snapshot,
     const std::string& resolved_id);
 // Check one admitted request before using it as an inference context.
 void validate_service_request(const ServiceRequest& request,const Snapshot& current,Time now);
+// Re-resolve the original target from an independently current snapshot;
+// this only checks identity/roster and source continuity. The caller must
+// also prove stable identity semantics and equality of the symbolic world.
+ServiceRequest rebind_equivalent_service_request(const ServiceRequest& original,
+    const GroupConfig& config,const Snapshot& current,Time now);
 std::string lower_service_goal(const std::string& raw,const std::vector<GroupMacro>& services,
     const ServiceRequest& request,const Snapshot& current,Time now);
 }
+
 

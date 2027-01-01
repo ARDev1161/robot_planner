@@ -106,5 +106,51 @@ int main() {
   auto tea_world=fresh;
   output="(and (tea_served_group request_group))";
   require(run(group_request,tea_world).recipient_goal=="(and (tea_served person_1) (tea_served person_2))","service type chosen by model");
+  // Strict is still default; an optional stable-ID contract may rebind
+  // fresh observation revisions only when the symbolic world is identical.
+  world.domain_identity="office domain";
+  ServiceEquivalencePolicy equivalent{config,true,200};
+  auto run_equivalent=[&](const ServiceWorld& first,const ServiceWorld& last,
+                          const ServiceEquivalencePolicy& refresh_policy) {
+    return translate_service_request(generator,group_request,policy,first,[&](){return last;},spec,
+      "person_1","Bring us cups","en",refresh_policy);
+  };
+  output="(and (cup_delivered_group request_group))";
+  fresh=world;
+  fresh.snapshot=store.snapshot(11);fresh.now=11;
+  auto rebound=run_equivalent(world,fresh,equivalent);
+  require(rebound.recipient_goal=="(and (cup_delivered person_1) (cup_delivered person_2))"&&
+    rebound.semantic_refresh&&rebound.admitted_request&&
+    rebound.admitted_request->binding.source_versions!=group_request.binding.source_versions,
+    "same symbolic world fresh source version admitted");
+  auto different=fresh;different.positive_facts.push_back({"at","robot","kitchen"});
+  require(!run_equivalent(world,different,equivalent).recipient_goal,"changed facts cannot be rebound");
+  different=fresh;different.domain_identity="different domain";
+  require(!run_equivalent(world,different,equivalent).recipient_goal,"different domain cannot be rebound");
+  different=fresh;different.objects[1].second="zone";
+  require(!run_equivalent(world,different,equivalent).recipient_goal,"different objects cannot be rebound");
+  auto no_stable=equivalent;no_stable.stable_identity_within_epoch=false;
+  require(!run_equivalent(world,fresh,no_stable).recipient_goal,"explicit stable identity contract required");
+  auto elapsed=equivalent;elapsed.max_elapsed_ns=0;
+  require(!run_equivalent(world,fresh,elapsed).recipient_goal,"invalid time bound refused");
+  Store changes({"office",1,"map"});
+  auto changed_group=group(2,11);changed_group.relations[1].target="outsider";
+  require(changes.replace(people(1,10),11)==semantic_transport::Result::accepted,"fresh people");
+  require(changes.replace(changed_group,11)==semantic_transport::Result::accepted,"same count changed roster");
+  different=fresh;different.snapshot=changes.snapshot(11);
+  require(!run_equivalent(world,different,equivalent).recipient_goal,"different members at same count refused");
+  Store later({"office",1,"map"});
+  require(later.replace(people(2,120),120)==semantic_transport::Result::accepted,"renewed identity");
+  require(later.replace(group(3,120),120)==semantic_transport::Result::accepted,"renewed group");
+  fresh=world;fresh.snapshot=later.snapshot(120);fresh.now=120;
+  require(run_equivalent(world,fresh,equivalent).recipient_goal.has_value(),"fresh identical world with renewed leases");
+  Store rollback({"office",1,"map"});
+  require(rollback.replace(people(1,120),120)==semantic_transport::Result::accepted,"rollback test identity");
+  require(rollback.replace(group(1,120),120)==semantic_transport::Result::accepted,"rollback test group");
+  different=fresh;different.snapshot=rollback.snapshot(120);
+  require(!run_equivalent(world,different,equivalent).recipient_goal,"reused source version refused");
+  auto too_slow=equivalent;too_slow.max_elapsed_ns=50;
+  require(!run_equivalent(world,fresh,too_slow).recipient_goal,"request age bound refused");
   std::cout<<checks<<" service translation checks passed (controlled generator; no model inference)\n";
 }
+

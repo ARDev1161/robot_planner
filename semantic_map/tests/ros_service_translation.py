@@ -230,6 +230,42 @@ def main():
             wait_projection(2,"inventory")
             wait_problem(lambda x:"(item_at cup_1 conference)" in x)
             run("inventory-projection-recovered",four,"(and (cup_delivered_group request_group))",expected4)
+            # Optional stable-ID contract: a new source revision is not itself
+            # a semantic change. Only fresh, identical world and roster may refresh.
+            policy["equivalent_refresh"]=dict(stable_identity_within_epoch=True,max_elapsed_ns=10_000_000_000)
+            (out/"policy.json").write_text(json.dumps(policy))
+            old_resolved=dict(four,resolved_recipients=persons[:4])
+            send("/semantic_map/batch",dict(changed,sequence=4,stamp_ns=now()))
+            wait_snapshot("vision",4);wait_projection(4)
+            run("equivalent-before-inference-no-roster",four,"(and (cup_delivered_group request_group))",None,
+                expect_inference=False)
+            run("equivalent-before-inference",old_resolved,"(and (cup_delivered_group request_group))",expected4)
+            accepted=json.loads((out/"equivalent-before-inference-outcome.json").read_text())
+            assert accepted["resolver_refresh"] and not accepted["semantic_refresh"]
+            four=resolution(snapshot(),"group","audience",4)
+            def same_semantic_vision():
+                refreshed=dict(changed,sequence=5,stamp_ns=now())
+                send("/semantic_map/batch",refreshed);wait_snapshot("vision",5);wait_projection(5)
+            run("equivalent-vision-refresh",four,"(and (cup_delivered_group request_group))",expected4,same_semantic_vision)
+            accepted=json.loads((out/"equivalent-vision-refresh-outcome.json").read_text())
+            assert accepted["semantic_refresh"] and accepted["source_versions"]!=four["source_versions"]
+            four=resolution(snapshot(),"group","audience",4)
+            def changed_location():
+                different=batch("vision",6,persons+["outsider"])
+                send("/semantic_map/batch",different);wait_snapshot("vision",6);wait_projection(6)
+                wait_problem(lambda x:"(person_at person_1 conference)" in x)
+            run("equivalent-but-location-changed",four,"(and (cup_delivered_group request_group))",None,changed_location)
+            four=resolution(snapshot(),"group","audience",4)
+            def changed_members():
+                send("/semantic_map/batch",batch("dialogue",4,persons[:3]+["outsider"]))
+                wait_snapshot("dialogue",4)
+            run("equivalent-but-roster-changed",four,"(and (cup_delivered_group request_group))",None,changed_members)
+            run("equivalent-before-inference-roster-changed",dict(four,resolved_recipients=persons[:4]),
+                "(and (cup_delivered_group request_group))",None,expect_inference=False)
+            send("/semantic_map/batch",batch("dialogue",5,persons[:4]));wait_snapshot("dialogue",5)
+            four=resolution(snapshot(),"group","audience",4)
+            policy.pop("equivalent_refresh")
+            (out/"policy.json").write_text(json.dumps(policy))
             def revoke():
                 send("/pddl/capabilities","(:objects) (:init)")
                 wait_problem(lambda x:"(can_carry robot)" not in x)
