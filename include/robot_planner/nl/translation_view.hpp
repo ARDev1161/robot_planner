@@ -13,12 +13,16 @@ struct VirtualGoal
 {
   std::string predicate;
   std::string description;
+  // Empty uses the isolated context type; otherwise an existing executable type.
+  std::string parameter_type{};
 };
 
 struct TranslationView
 {
   Domain domain;
   ObjectList objects;
+  std::map<std::string, std::vector<std::string>> roster{};
+  std::string speaker{};
 };
 
 inline TranslationView make_translation_view(
@@ -64,7 +68,11 @@ inline TranslationView make_translation_view(
     {
       throw std::invalid_argument("invalid/colliding virtual predicate");
     }
-    view.domain.predicates.emplace(goal.predicate, std::vector<Param>{{"?context", context_type}});
+    const auto type = goal.parameter_type.empty() ? context_type : goal.parameter_type;
+    if (type != context_type && type != "object" && !executable.types.count(type)) {
+      throw std::invalid_argument("unknown virtual predicate parameter type");
+    }
+    view.domain.predicates.emplace(goal.predicate, std::vector<Param>{{"?target", type}});
     view.domain.achievable.insert(goal.predicate);
     view.domain.descriptions.emplace(goal.predicate, goal.description);
   }

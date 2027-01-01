@@ -37,3 +37,14 @@ existing post-inference freshness gate continues to reject changed relevant
 source versions/map epochs. Other groups in the same snapshot remain outside
 the request. This is a typed admission step, not a language/group resolver.
 All six standalone native semantic/grammar contracts passed.
+
+Unary virtual goals may alternatively use a known executable type (e.g.
+individual recipients), without adding an executable predicate. The
+request-bound view can carry an already-resolved speaker and group roster;
+the translator renders their checked IDs using its exact model labels.
+An absent or duplicate member, non-admitted group, unknown type, or
+unsafe grammar label is rejected or falls back to the original safe ID.
+The translated response is a candidate only: being a known speaker/group
+does not prove that the command actually addresses it. Scope admission
+after inference remains mandatory. 27/27 native NL/merge/zone tests passed
+after these additions.

@@ -66,3 +66,22 @@ TEST(TranslationView, TranslatorUsesOnlyAdmittedContextAndRejectsContradictions)
   output="(and (cups_served request_group))";
   EXPECT_EQ(absent.translate("Принеси нам кружки").kind,"invalid");
 }
+
+TEST(TranslationView, RecipientPredicatesAndTypedRoster)
+{
+  Domain d;
+  d.types={{"person","object"},{"zone","object"}};
+  const ObjectList objects={{"p1","person"},{"p2","person"},{"p3","person"},{"room","zone"}};
+  const std::vector<VirtualGoal> goals={{"cup_delivered_group","Group delivery",""},{"cup_delivered","Individual delivery","person"}};
+  auto view=make_translation_view(d,objects,"person_group",goals,{"request_group"});
+  view.roster={{"request_group",{"p1","p2"}}};
+  view.speaker="p1";
+  NlSpec spec; spec.labels["p1"]="bad\"label";
+  Translator tr([](const auto&,const auto&,int){return Generation{"(and (cup_delivered p1))",0.};},view,spec);
+  EXPECT_NE(tr.systemPrompt().find("Speaker p1."),std::string::npos);
+  EXPECT_NE(tr.systemPrompt().find("Group request_group members: p1, p2."),std::string::npos);
+  EXPECT_EQ(tr.translate("Bring me a cup").goal,"(and (cup_delivered p1))");
+  auto invalid=view; invalid.roster["request_group"].push_back("missing");
+  EXPECT_THROW(Translator([](const auto&,const auto&,int){return Generation{"NONE",0.};},invalid,NlSpec{}),std::invalid_argument);
+  EXPECT_THROW(make_translation_view(d,objects,"person_group",{{"bad","bad","unknown_type"}},{"request_group"}),std::invalid_argument);
+}

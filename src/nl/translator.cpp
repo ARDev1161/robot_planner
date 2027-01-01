@@ -150,7 +150,8 @@ Translator::Translator(GenerateFn llm, const std::string & domain_text, const Ob
 Translator::Translator(GenerateFn llm, TranslationView view, NlSpec spec,
                        std::string synonyms_file, std::string language, int max_goal_atoms)
 : llm_(std::move(llm)), domain_(std::move(view.domain)), spec_(std::move(spec)),
-  synonyms_file_(std::move(synonyms_file)), language_(std::move(language)), max_goal_atoms_(max_goal_atoms)
+  synonyms_file_(std::move(synonyms_file)), language_(std::move(language)), max_goal_atoms_(max_goal_atoms),
+  context_roster_(std::move(view.roster)), context_speaker_(std::move(view.speaker))
 {
   if (!messages().count(language_)) {
     throw std::invalid_argument("unsupported language '" + language_ + "' (ru, en)");
@@ -191,6 +192,29 @@ void Translator::setObjects(const ObjectList & objects)
       throw std::invalid_argument("cannot change admitted context object type");
     }
     ids.emplace_back(id, type);
+  }
+  if (!domain_.translation_only_types.empty()) {
+    const auto has_id = [&](const std::string & id) {
+        return unique_ids.count(id) != 0;
+      };
+    if (!context_speaker_.empty() &&
+      (!has_id(context_speaker_) || bound_context_ids_.count(context_speaker_)))
+    {
+      throw std::invalid_argument("unadmitted context speaker");
+    }
+    for (const auto & [group, members] : context_roster_) {
+      if (!has_id(group) || !bound_context_ids_.count(group) || members.empty()) {
+        throw std::invalid_argument("unadmitted context group");
+      }
+      std::set<std::string> seen;
+      for (const auto & member : members) {
+        if (!has_id(member) || bound_context_ids_.count(member) || !seen.insert(member).second) {
+          throw std::invalid_argument("unadmitted or duplicate context member");
+        }
+      }
+    }
+  } else if (!context_speaker_.empty() || !context_roster_.empty()) {
+    throw std::invalid_argument("context facts require a translation-only view");
   }
   if (have_objects_ && ids == ids_ && !names_changed_) {
     return;
@@ -242,13 +266,24 @@ void Translator::setObjects(const ObjectList & objects)
       cand = {o};
       used.erase(o);  // reserved for this admitted id only
     }
+    const auto safe_label = [](const std::string & value) {
+        const auto lower = toLower(value);
+        if (lower.empty() || lower.front() < 'a' || lower.front() > 'z') {
+          return false;
+        }
+        return std::all_of(lower.begin(), lower.end(), [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+          });
+      };
     for (const auto & c : cand) {
-      if (!c.empty() && isAscii(c) && !used.count(toLower(c))) {
+      if (!c.empty() && isAscii(c) && !used.count(toLower(c)) &&
+        (domain_.translation_only_types.empty() || safe_label(c)))
+      {
         lab = c;
         break;
       }
     }
-    if (!domain_.translation_only_types.empty() && used.count(toLower(lab))) {
+    if (!domain_.translation_only_types.empty() && (!safe_label(lab) || used.count(toLower(lab)))) {
       throw std::invalid_argument("translation label collides with a reserved symbol");
     }
     label_[o] = lab;
@@ -574,6 +609,19 @@ std::string Translator::systemPrompt() const
     s += label_.at(o) + " - " + t + (n.empty() ? "" : " (" + join(n, ", ") + ")") + "\n";
   }
   s += "Words marked [=x] refer to object x. Answer (and <facts>), or NONE if it is not a task.";
+  if (!context_speaker_.empty() || !context_roster_.empty()) {
+    s += "\nCurrent context:";
+    if (!context_speaker_.empty()) {
+      s += " Speaker " + label_.at(context_speaker_) + ".";
+    }
+    for (const auto & [group, members] : context_roster_) {
+      std::vector<std::string> labels;
+      for (const auto & member : members) {
+        labels.push_back(label_.at(member));
+      }
+      s += " Group " + label_.at(group) + " members: " + join(labels, ", ") + ".";
+    }
+  }
   return s;
 }
 
@@ -674,7 +722,7 @@ Result Translator::translate(const std::string & cmd)
   mapTokens(goal, [&](const std::string & t) {
       auto it = type_of_.find(t);
       if (it != type_of_.end() && it->second != "robot" && !mentioned.count(t) &&
-        !bound_context_ids_.count(t) &&
+        !bound_context_ids_.count(t) && t != context_speaker_ &&
         std::find(res.unsupported.begin(), res.unsupported.end(), t) == res.unsupported.end())
       {
         res.unsupported.push_back(t);

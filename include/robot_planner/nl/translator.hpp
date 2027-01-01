@@ -118,6 +118,8 @@ private:
   std::string language_;
   int max_goal_atoms_;
   std::set<std::string> bound_context_ids_;
+  std::map<std::string, std::vector<std::string>> context_roster_;
+  std::string context_speaker_;
   std::map<std::string, std::vector<std::string>> learned_;
 
   std::map<std::string, std::vector<std::string>> extra_names_;
