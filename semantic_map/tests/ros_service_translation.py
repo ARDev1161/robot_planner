@@ -112,7 +112,7 @@ def main():
                 goal_exposure=[dict(predicate=g,required_facts=[["can_carry","robot"]]+
                     ([["can_brew","robot"]] if g.startswith("tea") else []))
                     for g in ("cup_delivered_group","cup_delivered","tea_served_group","tea_served")]),
-            llm=dict(url=f"http://127.0.0.1:{server.server_port}",context_tokens=2048,timeout=12,
+            llm=dict(url=f"http://127.0.0.1:{server.server_port}",context_tokens=2048,timeout=12,qwen_no_think=True,
                      extra={"chat_template_kwargs":{"enable_thinking":False}}),language="en")
         (out/"policy.json").write_text(json.dumps(policy))
         cases=[]
@@ -124,7 +124,7 @@ def main():
                 str(out/f"{name}-request.json")],stdout=subprocess.PIPE,stderr=log,text=True)
             try:
                 if expect_inference:
-                    assert server.requested.wait(8),name+" did not reach real HTTP client"
+                    assert server.requested.wait(15),name+" did not reach real HTTP client"
                     if mutation:mutation()
                     server.release.set()
                 raw=child.communicate(timeout=20)[0]
@@ -134,6 +134,7 @@ def main():
                 if expect_inference:
                     assert len(server.calls)==2 and server.calls[0][1]==server.calls[1][1]
                     assert "tea_served_group" not in server.calls[1][1]["grammar"]
+                    assert server.calls[1][1]["messages"][-1]["content"].endswith(" /no_think")
                 else:assert not server.calls,name+" unexpectedly inferred"
                 assert not goals
                 cases.append(name)

@@ -18,8 +18,10 @@ namespace robot_planner::nl
 class LlamaChatClient
 {
 public:
-  LlamaChatClient(std::string url, double timeout, int context_tokens, nlohmann::json extra)
-  : url_(std::move(url)), timeout_(timeout), context_tokens_(context_tokens), extra_(std::move(extra))
+  LlamaChatClient(std::string url, double timeout, int context_tokens, nlohmann::json extra,
+    bool qwen_no_think = false)
+  : url_(std::move(url)), timeout_(timeout), context_tokens_(context_tokens), extra_(std::move(extra)),
+    qwen_no_think_(qwen_no_think)
   {
     while (!url_.empty() && url_.back() == '/') {
       url_.pop_back();
@@ -37,7 +39,8 @@ public:
     int max_tokens) const
   {
     const auto start = std::chrono::steady_clock::now();
-    const auto body = make_llama_chat_request(messages, grammar, max_tokens, extra_);
+    const auto body = make_llama_chat_request(messages, grammar, max_tokens, extra_,
+      qwen_no_think_ && !grammar.empty());
     if (!grammar.empty() && context_tokens_ > 0) {
       check_llama_context_budget(post(url_ + "/input_tokens", body), max_tokens, context_tokens_);
     }
@@ -106,6 +109,7 @@ private:
   double timeout_;
   int context_tokens_;
   nlohmann::json extra_;
+  bool qwen_no_think_;
 };
 
 }  // namespace robot_planner::nl

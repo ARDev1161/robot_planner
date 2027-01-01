@@ -15,7 +15,7 @@ namespace robot_planner::nl
 // A constrained request cannot be silently changed by backend configuration.
 inline nlohmann::json make_llama_chat_request(
   const std::vector<ChatMessage> & messages, const std::string & grammar,
-  int max_tokens, const nlohmann::json & extra)
+  int max_tokens, const nlohmann::json & extra, bool qwen_no_think = false)
 {
   if (max_tokens <= 0 || !extra.is_object()) {
     throw std::invalid_argument("invalid llama-server request configuration");
@@ -34,6 +34,28 @@ inline nlohmann::json make_llama_chat_request(
   }
   for (const auto & m : messages) {
     body["messages"].push_back({{"role", m.role}, {"content", m.content}});
+  }
+  if (qwen_no_think) {
+    if (!extra.contains("chat_template_kwargs") ||
+      extra.at("chat_template_kwargs").value("enable_thinking", true))
+    {
+      throw std::invalid_argument("Qwen training mode requires enable_thinking=false");
+    }
+    // Match the pinned Qwen fine-tuning format; do not change other models.
+    auto & chat = body["messages"];
+    auto it = chat.rbegin();
+    for (; it != chat.rend() && it->at("role") != "user"; ++it) {}
+    if (it == chat.rend()) {
+      throw std::invalid_argument("Qwen request has no user turn");
+    }
+    auto content = it->at("content").get<std::string>();
+    const std::string suffix = " /no_think";
+    if (content.size() < suffix.size() ||
+      content.compare(content.size() - suffix.size(), suffix.size(), suffix) != 0)
+    {
+      content += suffix;
+    }
+    (*it)["content"] = std::move(content);
   }
   body.update(extra);
   return body;

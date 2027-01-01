@@ -104,12 +104,12 @@ public:
   }
 private:
   std::string call(const rclcpp::Client<Trigger>::SharedPtr& client) {
-    if(!client->wait_for_service(std::chrono::seconds(2)))
-      throw std::runtime_error("authoritative service unavailable");
+    if(!client->wait_for_service(std::chrono::seconds(5)))
+      throw std::runtime_error(std::string("authoritative service unavailable: ")+client->get_service_name());
     auto future=client->async_send_request(std::make_shared<Trigger::Request>());
     if(rclcpp::spin_until_future_complete(node_,future,std::chrono::seconds(2))!=rclcpp::FutureReturnCode::SUCCESS) {
       client->remove_pending_request(future);
-      throw std::runtime_error("authoritative service timeout");
+      throw std::runtime_error(std::string("authoritative service timeout: ")+client->get_service_name());
     }
     auto answer=future.get();
     if(!answer->success||answer->message.empty()||answer->message.size()>snapshot_wire_limit)
@@ -170,7 +170,7 @@ int main(int argc,char** argv) {
     if(context==0||context>static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
       throw std::invalid_argument("explicit bounded model context required");
     nl::LlamaChatClient client(llm.at("url"),llm.at("timeout"),static_cast<int>(context),
-      llm.value("extra",Json::object()));
+      llm.value("extra",Json::object()),llm.value("qwen_no_think",false));
     ReadWorld latest=initial;
     auto generate=[&](const auto& messages,const auto& grammar,int n){
       return client.generate(messages,nl::normalize_gbnf_rule_names(grammar),n);

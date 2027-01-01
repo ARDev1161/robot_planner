@@ -5,7 +5,7 @@ int main(int argc, char ** argv) {
   if (argc != 2 || curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return 2;
   try {
     robot_planner::nl::LlamaChatClient client(argv[1], 2, 2048,
-      {{"chat_template_kwargs", {{"enable_thinking", false}}}});
+      {{"chat_template_kwargs", {{"enable_thinking", false}}}},true);
     auto output = client.generate({{"system","Translate"}, {"user","Bring tea"}},
       "root ::= \"NONE\"", 96);
     std::cout << output.text << '\n';

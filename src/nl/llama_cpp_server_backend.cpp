@@ -22,8 +22,9 @@ public:
     const auto timeout = node->declare_parameter<double>(prefix + "timeout", 60.0);
     const auto extra = node->declare_parameter<std::string>(prefix + "extra", "");
     const auto context_tokens = node->declare_parameter<int>(prefix + "context_tokens", 0);
+    const auto qwen_no_think = node->declare_parameter<bool>(prefix + "qwen_no_think", false);
     client_ = std::make_unique<LlamaChatClient>(url, timeout, context_tokens,
-      extra.empty() ? nlohmann::json::object() : nlohmann::json::parse(extra));
+      extra.empty() ? nlohmann::json::object() : nlohmann::json::parse(extra), qwen_no_think);
   }
 
   Generation generate(const std::vector<ChatMessage> & messages, const std::string & grammar,

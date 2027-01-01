@@ -42,6 +42,7 @@ def run_case(binary, count, completion, expected, expected_calls, count_status=2
             assert first_body["max_tokens"] == 96
             assert first_body["chat_template_kwargs"] == {"enable_thinking": False}
             assert first_body["stream"] is False
+            assert first_body["messages"][-1]["content"]=="Bring tea /no_think"
             if expected_calls == 2:
                 assert server.requests[1] == ("/v1/chat/completions", first_body)
             if expected == 0:

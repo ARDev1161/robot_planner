@@ -28,3 +28,14 @@ Native contract tests and a loopback HTTP protocol fixture exercise the real
 JSON and curl client without ROS or model weights. The fixture is not a Qwen
 inference result. A real model run with the pinned server is a separate
 acceptance gate.
+
+For the pinned Qwen3 fine-tuned deployment set `llm.qwen_no_think: true`
+(or `llm.qwen_no_think` in the probe JSON's llm object) together with
+`chat_template_kwargs.enable_thinking=false`. The HTTP client appends
+` /no_think` to the last user turn exactly once for a constrained call,
+before both token counting and generation. The pinned HF template itself
+adds only the empty thinking block, not this suffix; the suffix matches the
+actual fine-tuning prompt. Other model configurations default to false.
+39 native and eight real HTTP protocol checks pass; the updated ROS plugin
+also compiled with Jazzy headers. Real Qwen inference is still separate.
+

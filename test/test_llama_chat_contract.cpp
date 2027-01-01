@@ -24,6 +24,13 @@ int main() {
   require(body.at("grammar") == grammar && body.at("max_tokens") == 96 &&
     body.at("messages").size() == 2 && body.at("chat_template_kwargs").at("enable_thinking") == false,
     "exact request");
+  auto qwen=make_llama_chat_request(messages,grammar,96,extra,true);
+  require(qwen.at("messages").at(1).at("content")=="Bring tea /no_think","Qwen training suffix");
+  auto existing=messages;existing.back().content+=" /no_think";
+  require(make_llama_chat_request(existing,grammar,96,extra,true).at("messages").at(1).at("content")==
+    "Bring tea /no_think","suffix not duplicated");
+  require(body.at("messages").at(1).at("content")=="Bring tea","other models unchanged");
+  rejects([&] {make_llama_chat_request({{"system","Goal"}},grammar,96,extra,true);},"Qwen missing user");
   for (const auto * key : {"grammar", "messages", "stream", "max_tokens", "n_predict",
       "stop", "ignore_eos", "temperature", "top_k", "n", "response_format", "n_keep"}) {
     rejects([&] {make_llama_chat_request(messages, grammar, 96, {{key, nullptr}});}, key);
