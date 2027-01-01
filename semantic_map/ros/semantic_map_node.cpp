@@ -1,6 +1,7 @@
 #include "semantic_transport/wire.hpp"
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/string.hpp>
+#include <std_srvs/srv/trigger.hpp>
 #include <set>
 
 namespace semantic_transport {
@@ -46,6 +47,20 @@ public:
           RCLCPP_WARN(get_logger(),"invalid epoch: %s",e.what());
         }
       });
+    snapshot_service_=create_service<std_srvs::srv::Trigger>("/semantic_map/get_planning_snapshot",
+      [this](const std_srvs::srv::Trigger::Request::SharedPtr,
+             std_srvs::srv::Trigger::Response::SharedPtr response) {
+        const auto t=now().nanoseconds();
+        if(fault_) {response->success=false;response->message="semantic map unavailable";return;}
+        try {
+          response->message=encode_snapshot(store_->planning_snapshot(t));
+          response->success=true;
+        } catch(const std::exception &e) {
+          invalidate(t,e.what());
+          response->success=false;
+          response->message="semantic map unavailable";
+        }
+      });
     timer_=create_wall_timer(std::chrono::milliseconds(100),[this](){publish();});
   }
 private:
@@ -62,11 +77,14 @@ private:
       output_->publish(msg);planning_output_->publish(planning);last_keys_=std::move(keys);last_revision_=s.map.revision;published_=true;
     } catch(const std::exception &e) {
       // A clock reset or serialization failure must not keep advertising a stale world.
-      fault_=true;
-      RCLCPP_ERROR(get_logger(),"semantic map stopped; restart with a fresh clock session: %s",e.what());
-      std_msgs::msg::String msg;msg.data=encode_snapshot({epoch_,std::max<Time>(0,t),{}});
-      output_->publish(msg);planning_output_->publish(msg);
+      invalidate(t,e.what());
     }
+  }
+  void invalidate(Time t,const char* error) {
+    fault_=true;
+    RCLCPP_ERROR(get_logger(),"semantic map stopped; restart with a fresh clock session: %s",error);
+    std_msgs::msg::String msg;msg.data=encode_snapshot({epoch_,std::max<Time>(0,t),{}});
+    output_->publish(msg);planning_output_->publish(msg);
   }
   MapEpoch epoch_;
   std::set<std::string> sources_;
@@ -77,6 +95,7 @@ private:
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr output_,planning_output_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr input_,epoch_sub_;
   rclcpp::TimerBase::SharedPtr timer_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr snapshot_service_;
 };
 }  // namespace semantic_transport
 

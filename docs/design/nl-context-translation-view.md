@@ -91,3 +91,28 @@ responsibility. Returned individual service predicates may remain virtual:
 concrete world grounding and execution-domain validation are mandatory. Native
 C++ group test exercised these cases and retained the earlier group tests;
 no live model use or execution is implied.
+
+### Scoped service orchestration and live snapshot read
+
+The optional semantic service translation library uses the real Translator, a
+caller-provided authoritative PDDL/semantic world, and a mandatory refresh
+callback for every positive candidate. It validates the admitted scope and
+source leases before running the model, filters the vocabulary by live
+capability facts, and revalidates the candidate against refreshed types,
+capabilities, epoch and source versions after generation. Invalid results
+clear the candidate goal field; the raw output may remain for audit. A
+successful `recipient_goal` is still an intermediate representation: no
+executable publication or automatic perception is performed here. This route
+accepts one unary service and refuses mixed service requests rather than
+silently executing a subset. The legacy NL node is unchanged. Native test:
+22 checks with a controlled generator, including recipient type removal,
+capability loss, expired/changed leases, failed refresh, NONE, and stale
+initial state. These are not model accuracy results.
+
+The semantic map also exposes `/semantic_map/get_planning_snapshot`
+(std_srvs/Trigger), returning a compact snapshot generated from the store at
+service time rather than a cached topic message. Empty valid maps are
+successful; clock/session failures fail closed and invalidate the topics.
+A real ROS2 loopback test passed with advancing timestamps, compact current
+observation and automatic expiry. No new physical service run is implied.
+

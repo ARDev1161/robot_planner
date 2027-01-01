@@ -151,11 +151,25 @@ ServiceRequest admit_service_individual(const Snapshot& snapshot,
   admitted.groups.emplace(resolved_id,std::vector<std::string>{resolved_id});
   return {RecipientScope::individual,std::move(admitted)};
 }
+void validate_service_request(const ServiceRequest& request,const Snapshot& current,Time now) {
+  verify_binding(request.binding,current,now);
+  if(request.binding.source_versions.empty()||request.binding.groups.size()!=1)
+    throw std::invalid_argument("request must bind exactly one sourced recipient scope");
+  const auto& [id,roster]=*request.binding.groups.begin();
+  if(!symbol(id)||roster.empty())
+    throw std::invalid_argument("missing request recipient");
+  std::set<std::string> members;
+  for(const auto& member:roster)
+    if(!symbol(member)||!members.insert(member).second)
+      throw std::invalid_argument("invalid or duplicate request recipient");
+  if(request.scope==RecipientScope::individual&&(roster.size()!=1||roster.front()!=id))
+    throw std::invalid_argument("individual binding is not a single target");
+  if(request.scope!=RecipientScope::group&&request.scope!=RecipientScope::individual)
+    throw std::invalid_argument("invalid request scope");
+}
 std::string lower_service_goal(const std::string& raw,const std::vector<GroupMacro>& services,
     const ServiceRequest& request,const Snapshot& current,Time now) {
-  verify_binding(request.binding,current,now);
-  if(request.binding.groups.size()!=1)
-    throw std::invalid_argument("request must bind exactly one recipient scope");
+  validate_service_request(request,current,now);
   const auto [predicate,target]=single_goal(raw);
   const auto& [id,roster]=*request.binding.groups.begin();
   if(id!=target||roster.empty())

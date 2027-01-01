@@ -49,6 +49,8 @@ ServiceRequest admit_service_group(const GroupContext& available,
 ServiceRequest admit_service_individual(const Snapshot& snapshot,
     const std::vector<ClassRule>& member_classes,double minimum_confidence,
     const std::string& resolved_id);
+// Check one admitted request before using it as an inference context.
+void validate_service_request(const ServiceRequest& request,const Snapshot& current,Time now);
 std::string lower_service_goal(const std::string& raw,const std::vector<GroupMacro>& services,
     const ServiceRequest& request,const Snapshot& current,Time now);
 }
