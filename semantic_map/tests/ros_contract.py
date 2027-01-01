@@ -13,9 +13,9 @@ def main():
     epoch={"id":"test_office","revision":1,"frame":"map"}
     domain="(define (domain office) (:requirements :typing) (:types person zone surface) (:predicates (person_at ?p - person ?z - zone) (recipient_surface ?p - person ?s - surface)))"
     d=a.output/"domain.pddl";d.write_text(domain)
-    classes=[{"source":"mock_vision","kind":"person","label":"person","pddl_type":"person"}]
+    classes=[{"source":"mock_vision","kind":"person","label":"person","pddl_type":"person"},{"source":"mock_audio","kind":"sound_source","label":"speech","pddl_type":"person"},{"source":"mock_tracker","kind":"person","label":"person","pddl_type":"person"}]
     relations=[{"source":"mock_vision","predicate":"located_in","pddl_predicate":"person_at","single_target":True},
-               {"source":"mock_vision","predicate":"assigned_surface","pddl_predicate":"recipient_surface","single_target":True}]
+               {"source":"mock_vision","predicate":"assigned_surface","pddl_predicate":"recipient_surface","single_target":True},{"source":"mock_tracker","predicate":"located_in","pddl_predicate":"person_at","single_target":True}]
     config=a.output/"projection.json";config.write_text(json.dumps({"classes":classes,"relations":relations,"min_confidence":.8}))
     static=[["zone_conf","zone"]]+[[f"seat_{i}","surface"] for i in range(1,6)]+[["seat_alt","surface"]]
     fragment="(:objects "+" ".join(f"{n} - {t}" for n,t in static)+") (:init)"
@@ -26,7 +26,7 @@ def main():
     sub2=node.create_subscription(String,"/semantic_map/snapshot",lambda m:snapshots.append(json.loads(m.data)),q)
     params=lambda *args:["--ros-args",*sum((["-p",v] for v in args),[])]
     commands=[
-        [str(a.store.resolve()),*params("map_id:=test_office","allowed_sources:=[mock_vision,mock_dialogue,mock_audio]")],
+        [str(a.store.resolve()),*params("map_id:=test_office","allowed_sources:=[mock_vision,mock_dialogue,mock_audio,mock_tracker]")],
         [str(a.projection.resolve()),*params(f"config_file:={config.resolve()}")],
         [str(a.aggregator.resolve()),*params(f"domain_file:={d.resolve()}","type_map:=[zone:zone]",
                 "sync_problem_expert:=false","fragment_topics:=[/pddl/map,/pddl/semantic_map]",f"problem_output_file:={a.output.resolve()/'problem.pddl'}")]]
@@ -140,7 +140,35 @@ def main():
         wait(lambda s:"person_1" not in s and "zone_conf - zone" in s)
         send("/semantic_map/planning_context",context())
         wait(lambda s:"(person_at person_1 zone_conf)" in s)
-        (a.output/"result.json").write_text(json.dumps({"weighted_audio_roundtrip":audio_checked,"context_expiry_removed":True,"group_context_checked":bool(a.group_probe),"scope":"live ROS2, actual aggregator, mocked perception; no physical motion","five":5,"four":4,"seat_changed":True,"expired_removed":True,"old_revision_rejected":True,"new_revision_accepted":True},indent=2))
+        # A reported observation ID is not automatically a person ID.
+        # The pose producer explicitly associates one stable person while
+        # the polygon is anonymous and the unknown position remains unknown.
+        shape_batch={"schema":2,"map":epoch.copy(),"source":"mock_tracker","sequence":1,"stamp_ns":now(),"ttl_ns":10_000_000_000,
+            "provenance":"simulated","observations":[
+                {"id":"track_42","entity_id":"person_extra","kind":"person","label":"person","confidence":.95,
+                 "geometry":{"type":"pose","position":[1,2,0],"quaternion_wxyz":[1,0,0,0],"covariance":[0]*36}},
+                {"id":"anonymous_region","kind":"person","label":"person","confidence":.95,
+                 "geometry":{"type":"polygon","vertices":[[0,0,0],[1,0,0],[1,1,0]]}},
+                {"id":"unknown_observation","entity_id":"object_7","kind":"object","label":"unknown","confidence":.8,"geometry":{"type":"unknown"}}],
+            "relations":[{"subject":"person_extra","predicate":"located_in","target":"zone_conf","confidence":.95},
+                         {"subject":"anonymous_region","predicate":"located_in","target":"zone_conf","confidence":.95}]}
+        r=wait(lambda s:"(person_at person_extra zone_conf)" in s,republish=lambda:send("/semantic_map/batch",shape_batch))
+        assert "track_42" not in r and "anonymous_region" not in r and "unknown_observation" not in r
+        end=time.monotonic()+3; geometry_checked=False
+        while time.monotonic()<end:
+            rclpy.spin_once(node,timeout_sec=.05)
+            matches=[v for v in snapshots[-1]["batches"] if v["source"]=="mock_tracker"] if snapshots else []
+            if not matches:continue
+            by_id={v["id"]:v for v in matches[0]["observations"]}
+            assert by_id["track_42"]["entity_id"]=="person_extra"
+            assert by_id["track_42"]["geometry"]["quaternion_wxyz"]==[1,0,0,0]
+            assert len(by_id["anonymous_region"]["geometry"]["vertices"])==3
+            assert by_id["unknown_observation"]["geometry"]["type"]=="unknown"
+            (a.output/"spatial-snapshot.json").write_text(json.dumps(snapshots[-1],indent=2))
+            (a.output/"spatial.pddl").write_text(r)
+            geometry_checked=True;break
+        assert geometry_checked
+        (a.output/"result.json").write_text(json.dumps({"explicit_identity_and_geometry":geometry_checked,"weighted_audio_roundtrip":audio_checked,"context_expiry_removed":True,"group_context_checked":bool(a.group_probe),"scope":"live ROS2, actual aggregator, mocked perception; no physical motion","five":5,"four":4,"seat_changed":True,"expired_removed":True,"old_revision_rejected":True,"new_revision_accepted":True},indent=2))
         print("LIVE SEMANTIC MAP ROS CONTRACT PASSED",flush=True)
     finally:
         for child in reversed(procs):child.terminate()

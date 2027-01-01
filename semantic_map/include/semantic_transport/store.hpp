@@ -34,17 +34,35 @@ struct Bearing {
   double azimuth_rad, elevation_rad;
   std::optional<double> angular_stddev_rad;
 };
-using Geometry = std::variant<Point, Box, Cloud, WeightedCloud, Bearing>;
+struct Pose {
+  Vec3 position;
+  std::array<double,4> quaternion_wxyz{1,0,0,0};
+  std::optional<std::array<double,36>> covariance;
+};
+struct Polygon { std::vector<Vec3> vertices; };
+struct Unknown {};
+using Geometry = std::variant<Point, Box, Cloud, WeightedCloud, Bearing, Pose, Polygon, Unknown>;
+inline bool extended_geometry(const Geometry &g) {
+  return !std::holds_alternative<Point>(g)&&!std::holds_alternative<Box>(g)&&!std::holds_alternative<Cloud>(g);
+}
 enum class Kind { person, robot, object, sound_source, other };
 
 struct Observation {
-  std::string id;  // producer-provided persistent identity (not a PDDL symbol)
+  std::string id;  // producer-local observation ID; legacy observations use this as identity
   Kind kind;
   std::string label;
   Geometry geometry;
   double confidence;
   std::optional<Covariance> covariance;
+  std::optional<std::string> entity_id = std::nullopt;
+  bool anonymous = false;  // explicitly unassociated even for legacy geometry
 };
+inline std::optional<std::string> reported_entity(const Observation &o) {
+  if(o.anonymous)return std::nullopt;
+  if(o.entity_id)return o.entity_id;
+  if(extended_geometry(o.geometry))return std::nullopt;
+  return o.id; // v1 compatibility
+}
 struct Relation {
   std::string subject, predicate, target;
   double confidence;

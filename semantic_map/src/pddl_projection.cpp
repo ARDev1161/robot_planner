@@ -60,11 +60,12 @@ Projection project_pddl(const Snapshot &snapshot,const MapEpoch &expected,
   std::set<std::string> ambiguous;
   for(const auto &b:snapshot.batches) for(const auto &o:b->observations) {
     const auto type=types.find({b->source,o.kind,o.label});
+    const auto entity=reported_entity(o);
     if(type==types.end() || !qualified(o.confidence,cfg.min_confidence) ||
-       !symbol(o.id) || ext.count(o.id)) {
+       !entity || !symbol(*entity) || ext.count(*entity)) {
       out.dropped.push_back(b->source+": unqualified entity "+o.id); continue;
     }
-    if(!accepted.emplace(o.id,type->second).second) ambiguous.insert(o.id);
+    if(!accepted.emplace(*entity,type->second).second) ambiguous.insert(*entity);
   }
   // No automatic cross-source identity fusion. Ambiguity removes the entity.
   for(const auto &id:ambiguous) {

@@ -17,6 +17,8 @@ struct GroupContext {
   Time stamp{},valid_until{};
   std::vector<std::tuple<std::string,std::uint64_t,Time,Time>> source_versions;
   std::map<std::string,std::vector<std::string>> groups;
+  // The configured sources that can affect membership or eligible identities.
+  std::vector<std::string> relevant_sources;
 };
 struct GroupMacro {
   std::string macro_predicate, member_predicate;

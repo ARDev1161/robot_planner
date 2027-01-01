@@ -64,10 +64,16 @@ bool geometry(const Geometry &g,std::size_t &remaining) {
       return std::all_of(v.points.begin(),v.points.end(),[](const auto &p){
         return vector(p.position)&&std::isfinite(p.weight)&&p.weight>=0;
       }); // canonical store also checks declared weight semantics/normalization
-    } else {
+    } else if constexpr(std::is_same_v<T,Bearing>) {
       return std::isfinite(v.azimuth_rad)&&std::isfinite(v.elevation_rad)&&
           (!v.angular_stddev_rad||(std::isfinite(*v.angular_stddev_rad)&&*v.angular_stddev_rad>=0));
-    }
+    } else if constexpr(std::is_same_v<T,Pose>) {
+      return vector(v.position); // canonical validator checks quaternion and covariance
+    } else if constexpr(std::is_same_v<T,Polygon>) {
+      if(v.vertices.size()<3||v.vertices.size()>remaining)return false;
+      remaining-=v.vertices.size();
+      return std::all_of(v.vertices.begin(),v.vertices.end(),vector);
+    } else return true; // explicitly unknown geometry
   },g);
 }
 bool fresh(const Batch &b,Time now) {
@@ -104,7 +110,8 @@ Result Store::replace(Batch batch,Time now) {
   for(const auto &o:batch.observations) {
     if(!name(o.id) || !name(o.label) || !valid_kind(o.kind) || !probability(o.confidence) ||
        !ids.insert(o.id).second || !geometry(o.geometry,remaining) ||
-       (o.covariance && !covariance(*o.covariance))) return Result::invalid;
+       (o.covariance && !covariance(*o.covariance)) ||
+       (o.entity_id && (!name(*o.entity_id) || o.anonymous))) return Result::invalid;
   }
   for(const auto &r:batch.relations) {
     if(!name(r.subject) || !name(r.predicate) || !name(r.target) ||
@@ -128,15 +135,21 @@ Result Store::replace(Batch batch,Time now) {
         core::WeightedCloud cloud;cloud.semantics=v.semantics;cloud.points.reserve(v.points.size());
         for(const auto &p:v.points) cloud.points.push_back({xyz(p.position),p.weight});
         return cloud;
-      } else return core::Bearing{v.azimuth_rad,v.elevation_rad,v.angular_stddev_rad};
+      } else if constexpr(std::is_same_v<T,Bearing>) return core::Bearing{v.azimuth_rad,v.elevation_rad,v.angular_stddev_rad};
+      else if constexpr(std::is_same_v<T,Pose>) return core::Pose{xyz(v.position),v.quaternion_wxyz,v.covariance};
+      else if constexpr(std::is_same_v<T,Polygon>) {
+        core::Polygon area;area.vertices.reserve(v.vertices.size());
+        for(const auto &p:v.vertices)area.vertices.push_back(xyz(p));
+        return area;
+      } else return std::monostate{};
     },o.geometry);
     // A sensor's reported identity is not authoritative entity ownership.
     // No fusion or implicit declaration; multiple sources may report the
     // same identity in independently owned observations.
-    const bool extended=std::holds_alternative<WeightedCloud>(o.geometry)||std::holds_alternative<Bearing>(o.geometry);
-    replacement.observations.push_back({o.id,stamp,extended?"semantic_transport_v2":"semantic_transport_v1",o.id,
+    const bool extended=extended_geometry(o.geometry)||o.entity_id.has_value()||o.anonymous;
+    replacement.observations.push_back({o.id,stamp,extended?"semantic_transport_v2":"semantic_transport_v1",reported_entity(o),
         std::move(spatial),o.confidence,{{"reported_kind",static_cast<std::int64_t>(o.kind)},
-        {"reported_label",std::move(o.label)}},o.covariance});
+        {"reported_label",std::move(o.label)},{"explicit_cloud_weights",std::holds_alternative<WeightedCloud>(o.geometry)}},o.covariance});
   }
   std::size_t index=0;
   for(auto &r:batch.relations)
@@ -197,7 +210,7 @@ Snapshot Store::snapshot(Time now) const {
         if constexpr(std::is_same_v<T,core::Point>)return Point{xyz(v.position)};
         else if constexpr(std::is_same_v<T,core::Aabb>)return Box{xyz(v.min),xyz(v.max)};
         else if constexpr(std::is_same_v<T,core::WeightedCloud>) {
-          if(o.modality=="semantic_transport_v2") {
+          if(std::get<bool>(o.attributes.at("explicit_cloud_weights"))) {
             WeightedCloud cloud;cloud.semantics=v.semantics;cloud.points.reserve(v.points.size());
             for(const auto &p:v.points)cloud.points.push_back({xyz(p.position),p.weight});
             return cloud;
@@ -207,10 +220,18 @@ Snapshot Store::snapshot(Time now) const {
           return cloud;
         } else if constexpr(std::is_same_v<T,core::Bearing>) {
           return Bearing{v.azimuth_rad,v.elevation_rad,v.angular_stddev_rad};
-        } else throw std::logic_error("canonical record is not expressible in transport wire");
+        } else if constexpr(std::is_same_v<T,core::Pose>)return Pose{xyz(v.position),v.quaternion_wxyz,v.covariance};
+        else if constexpr(std::is_same_v<T,core::Polygon>) {
+          Polygon area;area.vertices.reserve(v.vertices.size());
+          for(const auto &p:v.vertices)area.vertices.push_back(xyz(p));
+          return area;
+        } else return Unknown{};
       },o.spatial);
-      b.observations.push_back({o.id,static_cast<Kind>(std::get<std::int64_t>(o.attributes.at("reported_kind"))),
-        std::get<std::string>(o.attributes.at("reported_label")),std::move(geometry),o.confidence.value(),o.position_covariance});
+      Observation observation{o.id,static_cast<Kind>(std::get<std::int64_t>(o.attributes.at("reported_kind"))),
+        std::get<std::string>(o.attributes.at("reported_label")),std::move(geometry),o.confidence.value(),o.position_covariance};
+      if(o.entity_id&&(extended_geometry(observation.geometry)||*o.entity_id!=o.id)) observation.entity_id=o.entity_id;
+      if(!o.entity_id&&!extended_geometry(observation.geometry)) observation.anonymous=true;
+      b.observations.push_back(std::move(observation));
     }
     for(auto it=records.relations.lower_bound({source,""});
         it!=records.relations.end()&&it->first.first==source;++it) {

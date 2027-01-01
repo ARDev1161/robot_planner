@@ -61,5 +61,17 @@ int main() {
   auto conflict=project_pddl(dual.snapshot(1),{"office",1,"map"},cfg,world.objects);
   assert(conflict.fragment.objects.size()==4);
   assert(!has(conflict.fragment.facts,{"person_at","person_1","zone_conf"}));
+  Store identities({"office",1,"map"});
+  auto obs=roster(1,1,1);obs.observations.clear();obs.relations.clear();
+  Observation tracked{"track_42",Kind::person,"person",Pose{{1,2,0},{1,0,0,0},{}},.95,{}};
+  tracked.entity_id="person_42";
+  obs.observations.push_back(tracked);
+  obs.observations.push_back({"anonymous_bearing",Kind::person,"person",Bearing{.1,.2,{}},.95,{}});
+  obs.relations.push_back({"person_42","located_in","zone_conf",.95});
+  obs.relations.push_back({"anonymous_bearing","located_in","zone_conf",.95});
+  assert(identities.replace(obs,1)==Result::accepted);
+  auto mapped=project_pddl(identities.snapshot(1),{"office",1,"map"},cfg,world.objects);
+  assert(mapped.fragment.objects.size()==1&&mapped.fragment.objects[0].first=="person_42");
+  assert(mapped.fragment.facts.size()==1&&has(mapped.fragment.facts,{"person_at","person_42","zone_conf"}));
   std::cout<<"semantic PDDL projection: 5→4 recipients, seat change, rejection contracts passed\n";
 }

@@ -71,5 +71,36 @@ int main() {
   std::get<Bearing>(invalid.observations[1].geometry).angular_stddev_rad=-.1;
   assert(store.replace(invalid,102)==Result::invalid);
 
+  // Complete the canonical geometry vocabulary and keep observation
+  // identity separate from explicitly associated entity identity.
+  Batch spatial=b; spatial.source="tracker";spatial.sequence=1;spatial.stamp=103;
+  Pose pose{{1,2,3},{1,0,0,0},{}};
+  pose.covariance=std::array<double,36>{};
+  pose.covariance->at(0)=.02;
+  Observation tracked{"camera_track_123",Kind::person,"person",pose,.9,{}};
+  tracked.entity_id="person_7";
+  Observation unknown{"unknown_location",Kind::object,"object",Unknown{},.7,{}};
+  unknown.entity_id="object_7";
+  spatial.observations={tracked,unknown,
+      {"area",Kind::other,"region",Polygon{{{0,0,0},{1,0,0},{1,1,0}}},.8,{}}};
+  auto wire=encode_batch(spatial);assert(nlohmann::json::parse(wire)["schema"]==2);
+  auto roundsp=decode_batch(wire);assert(roundsp.observations[0].entity_id=="person_7");
+  assert(std::get<Pose>(roundsp.observations[0].geometry).covariance->at(0)==.02);
+  assert(store.replace(roundsp,103)==Result::accepted);
+  const auto all=store.canonical_snapshot(103);
+  assert(all.observations.at({"tracker","camera_track_123"})->entity_id=="person_7");
+  assert(!all.observations.at({"tracker","area"})->entity_id);
+  assert(!all.observations.at({"audio","bearing"})->entity_id);
+  assert(std::holds_alternative<::semantic_map::Pose>(all.observations.at({"tracker","camera_track_123"})->spatial));
+  assert(std::holds_alternative<std::monostate>(all.observations.at({"tracker","unknown_location"})->spatial));
+  assert(std::get<::semantic_map::Polygon>(all.observations.at({"tracker","area"})->spatial).vertices.size()==3);
+  auto v2round=decode_snapshot(encode_snapshot(store.snapshot(103)));
+  assert(v2round.batches.back()->observations[1].entity_id=="person_7");
+  auto invalid_pose=roundsp;invalid_pose.sequence=2;invalid_pose.stamp=104;
+  std::get<Pose>(invalid_pose.observations[0].geometry).quaternion_wxyz[0]=2;
+  assert(store.replace(invalid_pose,104)==Result::invalid);
+  auto invalid_area=roundsp;invalid_area.sequence=2;invalid_area.stamp=104;
+  std::get<Polygon>(invalid_area.observations[2].geometry).vertices.pop_back();
+  assert(store.replace(invalid_area,104)==Result::invalid);
   std::cout<<"wire round-trip and malformed input contracts passed\n";
 }

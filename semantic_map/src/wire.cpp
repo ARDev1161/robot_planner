@@ -118,10 +118,18 @@ Geometry read_geometry(const Json &j,bool v2) {
       b.angular_stddev_rad=number(j.at("angular_stddev_rad"));
     return b;
   }
+  if(v2&&type=="pose") {
+    Pose p{numbers<3>(j.at("position")),numbers<4>(j.at("quaternion_wxyz")),{}};
+    if(j.contains("covariance")&&!j.at("covariance").is_null())
+      p.covariance=numbers<36>(j.at("covariance"));
+    return p;
+  }
+  if(v2&&type=="polygon") {
+    Polygon area;for(auto &v:array(j.at("vertices"),100000))area.vertices.push_back(numbers<3>(v));
+    return area;
+  }
+  if(v2&&type=="unknown")return Unknown{};
   throw std::invalid_argument("unknown geometry or incompatible wire schema");
-}
-bool extended(const Geometry& g) {
-  return std::holds_alternative<WeightedCloud>(g)||std::holds_alternative<Bearing>(g);
 }
 Json geometry_json(const Geometry &g) {
   return std::visit([](const auto &v)->Json {
@@ -133,11 +141,16 @@ Json geometry_json(const Geometry &g) {
       Json points=Json::array();
       for(const auto &p:v.points)points.push_back({{"position",p.position},{"weight",p.weight}});
       return {{"type","weighted_cloud"},{"weight_semantics",weight_name(v.semantics)},{"points",std::move(points)}};
-    } else {
+    } else if constexpr(std::is_same_v<T,Bearing>) {
       Json b={{"type","bearing"},{"azimuth_rad",v.azimuth_rad},{"elevation_rad",v.elevation_rad}};
       if(v.angular_stddev_rad)b["angular_stddev_rad"]=*v.angular_stddev_rad;
       return b;
-    }
+    } else if constexpr(std::is_same_v<T,Pose>) {
+      Json p={{"type","pose"},{"position",v.position},{"quaternion_wxyz",v.quaternion_wxyz}};
+      if(v.covariance)p["covariance"]=*v.covariance;
+      return p;
+    } else if constexpr(std::is_same_v<T,Polygon>)return {{"type","polygon"},{"vertices",v.vertices}};
+    else return {{"type","unknown"}};
   },g);
 }
 std::string provenance_name(::semantic_map::Provenance p) {
@@ -166,6 +179,11 @@ Batch read_batch(const Json &j) {
       read_geometry(o.at("geometry"),v2),confidence(o.at("confidence")),{}};
     if(o.contains("covariance")&&!o.at("covariance").is_null())
       item.covariance=numbers<9>(o.at("covariance"));
+    if(o.contains("entity_id")) {
+      if(!v2)throw std::invalid_argument("explicit entity association requires schema 2");
+      if(o.at("entity_id").is_null())item.anonymous=true;
+      else item.entity_id=name(o.at("entity_id"));
+    }
     b.observations.push_back(std::move(item));
   }
   for(const auto &r:array(j.at("relations"),8192))
@@ -175,9 +193,13 @@ Batch read_batch(const Json &j) {
 Json batch_json(const Batch &b) {
   Json obs=Json::array(),relations=Json::array();bool v2=false;
   for(const auto &o:b.observations) {
-    v2=v2||extended(o.geometry);
+    v2=v2||extended_geometry(o.geometry)||o.entity_id.has_value()||o.anonymous;
     Json j={{"id",o.id},{"kind",kind_name(o.kind)},{"label",o.label},{"geometry",geometry_json(o.geometry)},{"confidence",o.confidence}};
     if(o.covariance) j["covariance"]=*o.covariance;
+    if(o.anonymous) {
+      if(o.entity_id)throw std::invalid_argument("contradictory entity association");
+      j["entity_id"]=nullptr;
+    } else if(o.entity_id)j["entity_id"]=*o.entity_id;
     obs.push_back(std::move(j));
   }
   for(const auto &r:b.relations)

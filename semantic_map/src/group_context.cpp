@@ -14,8 +14,8 @@ bool symbol(const std::string &s) {
 }
 bool same(const MapEpoch&a,const MapEpoch&b){return a.id==b.id&&a.frame==b.frame&&a.revision==b.revision;}
 bool qualify(double c,double minimum){return std::isfinite(c)&&c>=minimum&&c<=1.;}
-GroupContext binding(const Snapshot& snapshot) {
-  GroupContext out{snapshot.map,snapshot.at,std::numeric_limits<Time>::max(),{},{}};
+GroupContext binding(const Snapshot& snapshot,const std::vector<std::string>& relevant) {
+  GroupContext out{snapshot.map,snapshot.at,std::numeric_limits<Time>::max(),{},{},relevant};
   if(snapshot.at<0||snapshot.map.id.empty()||snapshot.map.frame.empty()||!snapshot.map.revision)
     throw std::invalid_argument("invalid group context epoch/clock");
   std::set<std::string> sources;
@@ -24,19 +24,26 @@ GroupContext binding(const Snapshot& snapshot) {
        b->stamp<0||b->ttl<=0||b->stamp>std::numeric_limits<Time>::max()-b->ttl||
        snapshot.at<b->stamp||snapshot.at-b->stamp>=b->ttl)
       throw std::invalid_argument("stale or mismatched group context batch");
-    out.source_versions.emplace_back(b->source,b->sequence,b->stamp,b->ttl);
-    out.valid_until=std::min(out.valid_until,b->stamp+b->ttl);
+    if(std::binary_search(relevant.begin(),relevant.end(),b->source)) {
+      out.source_versions.emplace_back(b->source,b->sequence,b->stamp,b->ttl);
+      out.valid_until=std::min(out.valid_until,b->stamp+b->ttl);
+    }
   }
   std::sort(out.source_versions.begin(),out.source_versions.end());
   return out;
 }
 }
 GroupContext group_context(const Snapshot& snapshot,const GroupConfig& config) {
-  auto out=binding(snapshot);
   constexpr auto group_type="context_group";
   if(config.group_source.empty()||config.group_label.empty()||config.membership_predicate.empty()||
      config.member_classes.empty()||config.max_members==0||!qualify(config.minimum_confidence,0.))
     throw std::invalid_argument("invalid group configuration");
+  std::set<std::string> relevant{config.group_source};
+  for(const auto &rule:config.member_classes) {
+    if(rule.source.empty())throw std::invalid_argument("empty group member source");
+    relevant.insert(rule.source);
+  }
+  auto out=binding(snapshot,{relevant.begin(),relevant.end()});
   ProjectionConfig projection;
   projection.min_confidence=config.minimum_confidence;
   projection.classes=config.member_classes;
@@ -66,7 +73,10 @@ std::string lower_group_goal(const std::string& raw,const GroupMacro& macro,
                              const GroupContext& admitted,const Snapshot& current,Time now) {
   if(!symbol(macro.macro_predicate)||!symbol(macro.member_predicate)||macro.macro_predicate==macro.member_predicate)
     throw std::invalid_argument("invalid group macro configuration");
-  auto actual=binding(current);
+  if(admitted.relevant_sources.empty()||!std::is_sorted(admitted.relevant_sources.begin(),admitted.relevant_sources.end())||
+     std::adjacent_find(admitted.relevant_sources.begin(),admitted.relevant_sources.end())!=admitted.relevant_sources.end())
+    throw std::invalid_argument("invalid group context dependency binding");
+  auto actual=binding(current,admitted.relevant_sources);
   if(!same(admitted.map,actual.map)||actual.source_versions!=admitted.source_versions||
      now<actual.stamp||now<admitted.stamp||now>=admitted.valid_until)
     throw std::invalid_argument("group context no longer current");

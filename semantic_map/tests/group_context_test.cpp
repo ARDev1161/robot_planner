@@ -24,6 +24,27 @@ int main() {
   auto macro=GroupMacro{"service_group","service_person"};
   auto goal=lower_group_goal("(and (service_group audience_a))",macro,first,s.snapshot(11),11);
   assert(goal=="(and (service_person p1) (service_person p2) (service_person p3))");
+  // A continuously updating unrelated audio producer must not cancel
+  // a goal bound only to the dialogue and member-class producers.
+  Batch audio{{"office",1,"map"},"audio",1,11,1,
+      {{"direction",Kind::sound_source,"speech",Bearing{.2,0.,{}},.8,{}}},{}};
+  Store changing({"office",1,"map"});
+  assert(changing.replace(group(1,{"p1","p2","p3"}),10)==Result::accepted);
+  assert(changing.replace(people(1),10)==Result::accepted);
+  assert(changing.replace(audio,11)==Result::accepted);
+  assert(lower_group_goal("(and (service_group audience_a))",macro,first,changing.snapshot(11),11)==goal);
+  assert(lower_group_goal("(and (service_group audience_a))",macro,first,changing.snapshot(12),12)==goal);
+  auto with_backup=cfg;
+  with_backup.member_classes.push_back({"backup_vision",Kind::person,"person","person"});
+  auto before_backup=group_context(changing.snapshot(12),with_backup);
+  auto backup=people(1);backup.source="backup_vision";backup.stamp=12;
+  assert(changing.replace(backup,12)==Result::accepted);
+  bool rejected_backup=false;
+  try{(void)lower_group_goal("(and (service_group audience_a))",macro,before_backup,changing.snapshot(12),12);}
+  catch(const std::invalid_argument&){rejected_backup=true;}
+  assert(rejected_backup); // a newly active relevant source changes identity eligibility
+
+
   auto rejects=[&](const std::string& raw,const GroupContext& c,Time t){
     try{(void)lower_group_goal(raw,macro,c,s.snapshot(t),t);return false;}catch(const std::invalid_argument&){return true;}
   };

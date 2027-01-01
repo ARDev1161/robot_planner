@@ -19,10 +19,8 @@ flowchart LR
 A batch is a complete replacement for one producer. It includes source,
 monotonic sequence, observation timestamp and TTL (nanoseconds in one clock
 session), exact map identity/revision/frame, entities, and explicit relations.
-Entity geometry supports a point, axis-aligned 3D box, legacy point cloud,
-explicit weighted point cloud or direction/bearing, with confidence and
-optional positional covariance. A bearing also preserves angular standard deviation. Unknown classes are retained.
-The independent canonical library owns immutable observations and relations. The transport retains only source sequence/TTL/provenance metadata and reconstructs compatibility DTOs transiently on publication. The canonical identity field is a reported reference, not an implicit declaration of entity ownership. Unweighted v1 point clouds retain each point with equal relative weight; this does not claim probability mass. Schema 2 weighted clouds preserve explicit weight semantics (relative weight, probability mass, or density) and each sample weight. Probability masses must sum to one; relative weights and density are not silently normalized. Bearings retain azimuth, elevation and optional angular standard deviation, not an invented source position. Optional batch provenance (observed/estimated/simulated/declared) defaults to declared for older producers. Expired payloads are freed when the container is serviced; the bounded
+Entity geometry supports a point, axis-aligned 3D box, polygon, 6D pose, legacy point cloud, explicit weighted point cloud, direction/bearing or explicitly unknown geometry. Observations carry confidence and optional positional covariance. Pose carries optional intrinsic six-dimensional covariance; orientation is a unit quaternion (scalar first). Bearing also preserves angular standard deviation. Unknown classes are retained.
+The independent canonical library owns immutable observations and relations. The transport retains only source sequence/TTL/provenance metadata and reconstructs compatibility DTOs transiently on publication. The canonical identity field is a reported reference, not an implicit declaration of entity ownership. A legacy schema-1 observation uses its ID as the reported entity identity. Schema-2 extended geometries default to unassociated observations; producers may explicitly provide a separate stable entity_id or null for an anonymous measurement. The observation ID remains producer-local and does not become a PDDL object by itself. Unweighted v1 point clouds retain each point with equal relative weight; this does not claim probability mass. Schema 2 weighted clouds preserve explicit weight semantics (relative weight, probability mass, or density) and each sample weight. Probability masses must sum to one; relative weights and density are not silently normalized. Bearings retain azimuth, elevation and optional angular standard deviation, not an invented source position. Optional batch provenance (observed/estimated/simulated/declared) defaults to declared for older producers. Expired payloads are freed when the container is serviced; the bounded
 source watermark remains, preventing replays. Snapshots own immutable data.
 
 The separate PDDL projector uses an explicit producer/class mapping and
@@ -98,9 +96,24 @@ Example geometry values:
 ```
 
 The adapter does not infer speaker identity, resolve sound localization,
-or turn an audio observation into a PDDL fact without an explicit
-consumer mapping. The canonical library also supports pose and polygon;
-those variants have not yet been exposed by this wire adapter.
+or convert anonymous observations to PDDL objects, even if their source
+and class match a mapping. A qualified explicitly associated identity
+may be projected by an allowlisted consumer. Bearing angles are in the
+declared common frame; a bearing alone does not claim an origin or a
+three-dimensional source position. Additional schema-2 geometry examples:
+
+```json
+{"type":"pose","position":[1,2,0],"quaternion_wxyz":[1,0,0,0]}
+{"type":"polygon","vertices":[[0,0,0],[1,0,0],[1,1,0]]}
+{"type":"unknown"}
+```
+
+A producer may add `"entity_id":"person_7"` to an observation to associate
+it with a stable entity, or `"entity_id":null` to explicitly mark it
+anonymous (including a point/box/cloud). Absent entity_id defaults to the
+legacy observation ID for point/box/cloud, otherwise unknown identity.
+The adapter preserves the canonical pose covariance when supplied.
+Covariance is validated structurally; calibration is a producer concern.
 
 The transport is a bounded interoperability layer (1 MiB/batch, 16 MiB/snapshot,
 up to eight configured producers), not a high-rate raw point cloud transport.
@@ -137,17 +150,15 @@ dialogue context) may publish a group identity as an observation with a
 configured label, and explicit membership relations with confidence.
 The consumer-side group context has an independent source/class allowlist,
 an authoritative membership relation, a bounded configurable roster size,
-and exact map epoch/source sequence/time binding. It excludes a whole group
+and exact map epoch/source sequence/time binding for only the configured group and member-class producers. It excludes a whole group
 when any stated member is unqualified, ambiguous, duplicated or absent.
-No group is inferred from spatial proximity, and expiry/revision/replacement
-invalidates old macro references. The group macro predicate and the member
+No group is inferred from spatial proximity, and expiry/revision/replacement of a relevant source invalidates old macro references. Unrelated audio or lidar updates cannot invalidate an otherwise unchanged group. A newly active configured member producer does invalidate the old binding. The group macro predicate and the member
 predicate are configurable; the lowering stage accepts a single exact group
 goal and emits a conjunction of member goals for ordinary execution-domain
 validation. It neither creates PDDL actions nor chooses the transport method.
 The group context is not automatically injected into the execution problem.
 
-The native contract tests group replacement, mismatched source versions,
-invalid members, unknown group, malformed/mixed goals, expiry and capacity.
+The native contract tests group replacement, mismatched relevant source versions, unrelated source arrival/expiry, newly active relevant producer, invalid members, unknown group, malformed/mixed goals, expiry and capacity.
 The ROS contract can exercise the actual store with a declared, simulated
 dialogue producer and a group-probe executable. The G1 staged test consumes
 recorded Qwen outputs on the actual canonical ROS snapshots, then the actual
@@ -165,3 +176,13 @@ legacy vision/dialogue and schema-2 simulated audio evidence. The snapshot
 retained exact weights and bearing uncertainty; no audio observation was
 converted into an unsupported PDDL identity or recipient. The 5-to-4
 recipient/group change and expiration/revision checks remained valid.
+
+### 2027-01-01 complete spatial/identity contract
+
+Schema-2 pose, polygon, unknown geometry and explicit entity association
+round-trip through the canonical store and real ROS 2 nodes. The live
+aggregator projected a named person from a tracked pose using the reported
+entity ID rather than the observation ID. Anonymous audio and polygons were
+not projected even with a matching class rule. The group dependency scope
+is tested against unrelated audio updates and a newly active configured
+member producer. Legacy producer schema-1 semantics remain compatible.
