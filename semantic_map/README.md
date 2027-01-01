@@ -127,10 +127,11 @@ up to eight configured producers), not a high-rate raw point cloud transport.
 It preserves geometric clouds as observations, but a typed binary or
 shared-memory transport can replace JSON without changing the container or
 projection. The source names are claims, not cryptographic authentication.
-A crashed projector cannot retract its last latched PDDL fragment; a live
-production system requires a supervisor/aggregator freshness contract
-before using it for autonomous commands. In-process expiration and
-map-revision handling are tested with actual ROS 2 and the aggregator.
+A crashed projector cannot retract its last latched raw PDDL fragment.
+Use the optional bounded dynamic-fragment lease described below to remove
+expired fragments from the aggregator independently of the producer.
+In-process expiration and map-revision handling are tested with actual ROS 2
+and the aggregator; complete execution admission is a separate gate.
 
 Enable the optional ROS test with `-DSEMANTIC_MAP_ROS_TESTS=ON` in a sourced
 Jazzy build. The test assumes an isolated ROS domain (161); no hardware.
@@ -222,3 +223,56 @@ and run `semantic_map_planning_benchmark 4096 full` and
 CI timing gate. The original store and full spatial snapshot have not
 been discarded; the improvement applies specifically to the planning
 view and downstream parser.
+
+
+### Optional bounded freshness for dynamic PDDL fragments
+
+The raw `/pddl/semantic_map` topic intentionally remains compatible with
+existing deployments. A live projector retracts its own expired data, but a
+crashed projector cannot publish that retraction. The aggregator's raw
+fragment cache consequently retains the last fragment until replaced.
+
+For dynamic semantic sources, opt into an independent freshness lease:
+
+```sh
+ros2 run robot_planner semantic_pddl_node --ros-args \
+  -p config_file:=/path/to/projection.json \
+  -p lease_output_topic:=/pddl/semantic_map_lease
+# Set these parameters on pddl_aggregator (retain other required static topics):
+# fragment_topics: [/pddl/map, /pddl/robot_state]
+# leased_fragment_topics: [/pddl/semantic_map_lease]
+```
+
+Do **not** also subscribe to the raw semantic fragment or a duplicate legacy
+entity topic in that configuration. Each leased topic carries a schema-1
+JSON envelope (`issued_ns`, `valid_until_ns`, and `fragment`) with an
+absolute lifetime no longer than one second. The projector renews unchanged content after a 250 ms heartbeat interval,
+checked on its existing 100 ms timer; changed content is sent immediately. Its deadline is also capped by the earliest active batch or
+planning-context expiry. No geometry is retransmitted with the lease.
+The receiver rejects expired, future, replayed, malformed and oversized
+envelopes; a local monotonic deadline bounds retention even if ROS time
+stalls. A backward clock jump invalidates that lease clock until restart.
+The aggregator prunes before merging, serving the current problem and
+synchronizing its existing Problem Expert connection; a 100 ms timer
+also prunes when no producer messages arrive. An unchanged heartbeat only
+renews the lease, without parsing the PDDL or re-merging the static map.
+Static/unleased fragments
+remain unchanged. The lease is liveness/freshness, not producer authentication
+or a substitute for application-level goal admission.
+
+The live ROS failure-injection contract kills the projector after a person
+fact was admitted, checks that the aggregator removes it within the bounded
+lease window, and replays the expired positive envelope to verify rejection.
+It also verifies that the static map remains. Legacy source expiry is
+tested separately; a raw producer crash still has the old behavior.
+The lease does not cancel a plan already in execution, does not establish
+an atomic snapshot-to-goal transaction, and does not guarantee a hard real-time
+deadline if the aggregator or Problem Expert is unresponsive. PlanSys2
+synchronization remains periodic. These are separate execution-layer gates.
+
+The fault-injection fixture also passed with the actual PlanSys2 domain and
+problem experts: the aggregator fact disappeared 0.888 s after SIGKILL, and
+the synchronized Problem Expert no longer contained the person 1.291 s after
+SIGKILL. The expired positive replay was rejected and the map stayed present.
+This is one measured run, not a worst-case guarantee. Local Jazzy used the
+previously documented PlanSys2 v4 constructor compatibility adjustment.

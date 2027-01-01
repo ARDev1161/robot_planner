@@ -60,6 +60,16 @@ if(TARGET nlohmann_json::nlohmann_json)
   if(BUILD_TESTING)
     add_executable(semantic_group_context_probe tests/group_context_probe.cpp)
     target_link_libraries(semantic_group_context_probe PRIVATE semantic_map_wire semantic_map_pddl)
+    add_executable(semantic_map_fragment_lease_test tests/fragment_lease_test.cpp)
+    target_compile_features(semantic_map_fragment_lease_test PRIVATE cxx_std_17)
+    target_include_directories(semantic_map_fragment_lease_test PRIVATE ../include)
+    target_link_libraries(semantic_map_fragment_lease_test PRIVATE nlohmann_json::nlohmann_json)
+    add_test(NAME semantic_map_fragment_lease COMMAND semantic_map_fragment_lease_test)
+    if(MSVC)
+      target_compile_options(semantic_map_fragment_lease_test PRIVATE /UNDEBUG)
+    else()
+      target_compile_options(semantic_map_fragment_lease_test PRIVATE -UNDEBUG)
+    endif()
     add_executable(semantic_map_wire_test tests/wire_test.cpp)
     target_link_libraries(semantic_map_wire_test PRIVATE semantic_map_wire)
     add_test(NAME semantic_map_wire COMMAND semantic_map_wire_test)
@@ -90,7 +100,24 @@ if(TARGET robot_planner_nl)
       --aggregator $<TARGET_FILE:pddl_aggregator>
       --group-probe $<TARGET_FILE:semantic_group_context_probe>
       --output ${CMAKE_CURRENT_BINARY_DIR}/ros-contract)
+    add_test(NAME semantic_map_ros_lease_crash COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/ros_lease_contract.py
+      --store $<TARGET_FILE:semantic_map_node>
+      --projection $<TARGET_FILE:semantic_pddl_node>
+      --aggregator $<TARGET_FILE:pddl_aggregator>
+      --output ${CMAKE_CURRENT_BINARY_DIR}/ros-lease-crash --leased --crash)
+    set_tests_properties(semantic_map_ros_lease_crash PROPERTIES TIMEOUT 45
+      ENVIRONMENT "ROS_DOMAIN_ID=162")
+    add_test(NAME semantic_map_ros_lease_problem_expert COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/ros_lease_contract.py
+      --store $<TARGET_FILE:semantic_map_node>
+      --projection $<TARGET_FILE:semantic_pddl_node>
+      --aggregator $<TARGET_FILE:pddl_aggregator>
+      --output ${CMAKE_CURRENT_BINARY_DIR}/ros-lease-problem-expert --leased --crash --sync)
+    set_tests_properties(semantic_map_ros_lease_problem_expert PROPERTIES TIMEOUT 60
+      ENVIRONMENT "ROS_DOMAIN_ID=163")
     set_tests_properties(semantic_map_ros_contract PROPERTIES TIMEOUT 90
       ENVIRONMENT "ROS_DOMAIN_ID=161")
   endif()
 endif()
+

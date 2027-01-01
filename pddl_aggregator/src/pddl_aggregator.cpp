@@ -18,6 +18,7 @@
 #include <plansys2_problem_expert/ProblemExpertClient.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -26,6 +27,7 @@
 #include <string>
 #include <vector>
 
+#include "robot_planner/fragment_lease.hpp"
 #include "robot_planner/nl/text.hpp"
 #include "robot_planner/problem_merge.hpp"
 
@@ -121,6 +123,39 @@ public:
             refresh();
           }));
     }
+    const auto leased_topics=declare_parameter<std::vector<std::string>>(
+      "leased_fragment_topics",std::vector<std::string>{});
+    for(const auto &topic:leased_topics) {
+      if(topic.empty()||std::find(fragment_topics.begin(),fragment_topics.end(),topic)!=fragment_topics.end()||
+         !lease_clocks_.emplace(topic,FragmentLeaseClock{}).second)
+        throw std::invalid_argument("invalid or duplicate leased fragment topic");
+      subs_.push_back(create_subscription<std_msgs::msg::String>(
+        topic,rclcpp::QoS(1).reliable().transient_local(),
+        [this,topic](std_msgs::msg::String::ConstSharedPtr msg) {
+          try {
+            auto lease=decodeFragmentLease(msg->data);
+            expireLeases();
+            const auto previous=leased_payloads_.find(topic);
+            const bool unchanged=previous!=leased_payloads_.end()&&previous->second==lease.fragment;
+            // A heartbeat must not parse an unchanged fragment or re-merge a large static map.
+            if(unchanged) {
+              if(!lease_clocks_.at(topic).accept(lease.issued,lease.until,now().nanoseconds(),steadyNow()))
+                throw std::invalid_argument("stale, replayed or invalid fragment lease");
+              return;
+            }
+            auto fragment=Fragment::fromPddl(topic,lease.fragment);
+            if(!lease_clocks_.at(topic).accept(lease.issued,lease.until,now().nanoseconds(),steadyNow()))
+              throw std::invalid_argument("stale, replayed or invalid fragment lease");
+            leased_payloads_[topic]=std::move(lease.fragment);
+            fragments_[topic]=std::move(fragment);
+            refresh();
+          } catch(const std::exception &e) {
+            RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),2000,"fragment lease rejected: %s",e.what());
+          }
+        }));
+    }
+    if(!lease_clocks_.empty())lease_timer_=create_wall_timer(
+      std::chrono::milliseconds(100),[this](){expireLeases();});
     struct Legacy { const char * param; const char * type; const char * predicate_param; const char * predicate; };
     for (const auto & l : {Legacy{"people_topic", "person", "people_predicate", "person_at"},
         Legacy{"objects_topic", "object", "objects_predicate", ""},
@@ -131,6 +166,7 @@ public:
       if (topic.empty()) {
         continue;
       }
+      if(lease_clocks_.count(topic))throw std::invalid_argument("legacy topic collides with leased fragment");
       const std::string type = l.type;
       subs_.push_back(create_subscription<std_msgs::msg::String>(
           topic, 10, [this, topic, type, predicate](std_msgs::msg::String::ConstSharedPtr msg) {
@@ -155,6 +191,7 @@ public:
       services_.push_back(create_service<std_srvs::srv::Trigger>(name,
           [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>,
           std::shared_ptr<std_srvs::srv::Trigger::Response> res) {
+            expireLeases();
             res->success = !merged_.pddl.empty();
             res->message = res->success ? merged_.pddl : "Problem PDDL not available yet.";
           }));
@@ -166,8 +203,28 @@ public:
   }
 
 private:
+  static std::int64_t steadyNow() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+  }
+  bool pruneLeases() {
+    if(lease_clocks_.empty())return false;
+    const auto t=now().nanoseconds(),steady=steadyNow();
+    bool changed=false;
+    for(auto &[topic,clock]:lease_clocks_) {
+      if(!clock.active(t,steady)) {
+        changed=fragments_.erase(topic)>0||changed;
+        leased_payloads_.erase(topic);
+      }
+    }
+    return changed;
+  }
+  void expireLeases() {
+    if(pruneLeases())refresh();
+  }
   void refresh()
   {
+    pruneLeases();
     std::vector<Fragment> parts;
     for (const auto & [topic, f] : fragments_) {
       parts.push_back(f);
@@ -198,6 +255,7 @@ private:
 
   void syncProblemExpert()
   {
+    expireLeases();
     if (!dirty_) {
       return;
     }
@@ -268,6 +326,8 @@ private:
   nl::Domain domain_;
   std::map<std::string, std::string> type_map_;
   std::map<std::string, Fragment> fragments_;
+  std::map<std::string, FragmentLeaseClock> lease_clocks_;
+  std::map<std::string, std::string> leased_payloads_;
   MergedProblem merged_;
   std::set<std::string> reported_;
   bool sync_ = true;
@@ -280,7 +340,7 @@ private:
   std::vector<rclcpp::Subscription<std_msgs::msg::String>::SharedPtr> subs_;
   std::vector<rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr> services_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr problem_pub_;
-  rclcpp::TimerBase::SharedPtr sync_timer_;
+  rclcpp::TimerBase::SharedPtr sync_timer_, lease_timer_;
 };
 
 }  // namespace robot_planner
@@ -292,3 +352,4 @@ int main(int argc, char ** argv)
   rclcpp::shutdown();
   return 0;
 }
+
