@@ -268,6 +268,15 @@ if(BUILD_TESTING)
     add_test(NAME nl_prompt_context COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/test/test_nl_prompt_context.py $<TARGET_FILE:nl_prompt>)
   endif()
+  add_executable(test_llama_chat_contract test/test_llama_chat_contract.cpp)
+  target_link_libraries(test_llama_chat_contract nlohmann_json::nlohmann_json)
+  add_test(NAME llama_chat_contract COMMAND test_llama_chat_contract)
+  if(Python3_Interpreter_FOUND)
+    add_executable(llama_chat_http_probe test/llama_chat_http_probe.cpp)
+    target_link_libraries(llama_chat_http_probe nlohmann_json::nlohmann_json CURL::libcurl)
+    add_test(NAME llama_chat_http COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/test/test_llama_chat_http.py $<TARGET_FILE:llama_chat_http_probe>)
+  endif()
   ament_add_gtest(test_nl test/test_nl.cpp)
   if(TARGET test_nl)  # not created when gtest is missing
     target_compile_definitions(test_nl PRIVATE TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
@@ -292,5 +301,6 @@ if(ROBOT_PLANNER_ENABLE_SEMANTIC_MAP)
 endif()
 
 ament_package()
+
 
 
