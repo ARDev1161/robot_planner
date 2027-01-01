@@ -22,6 +22,28 @@ int main() {
   auto bounded=cfg;bounded.max_members=2;
   assert(group_context(s.snapshot(10),bounded).groups.empty());
   auto macro=GroupMacro{"service_group","service_person"};
+  Store two_groups({"office",1,"map"});
+  auto dual=group(1,{"p1","p2","p3"});
+  dual.observations.push_back({"audience_b",Kind::other,"conversation_group",Point{{0,0,0}},.99,{}});
+  dual.relations.push_back({"audience_b","has_member","p3",.99});
+  assert(two_groups.replace(dual,10)==Result::accepted);
+  assert(two_groups.replace(people(1),10)==Result::accepted);
+  auto multi=group_context(two_groups.snapshot(10),cfg);
+  assert(multi.groups.size()==2);
+  auto only_a=admit_group_request(multi,"audience_a","request_group",3);
+  assert(only_a.groups.size()==1 && !only_a.groups.count("audience_b"));
+  auto scoped=admit_group_request(first,"audience_a","request_group",3);
+  assert(scoped.groups.size()==1 && scoped.groups.at("request_group")==first.groups.at("audience_a"));
+  auto reject_scope=[&](std::string group_id,std::string alias,std::optional<std::size_t> count) {
+    try{(void)admit_group_request(first,group_id,alias,count);return false;}
+    catch(const std::invalid_argument&){return true;}
+  };
+  assert(reject_scope("audience_a","request_group",2));
+  assert(reject_scope("audience_a","request_group",0));
+  assert(reject_scope("unknown","request_group",{}));
+  assert(reject_scope("audience_a","bad alias",3));
+  assert(lower_group_goal("(and (service_group request_group))",macro,scoped,s.snapshot(11),11)==
+    "(and (service_person p1) (service_person p2) (service_person p3))");
   auto goal=lower_group_goal("(and (service_group audience_a))",macro,first,s.snapshot(11),11);
   assert(goal=="(and (service_person p1) (service_person p2) (service_person p3))");
   // A continuously updating unrelated audio producer must not cancel
@@ -49,9 +71,11 @@ int main() {
     try{(void)lower_group_goal(raw,macro,c,s.snapshot(t),t);return false;}catch(const std::invalid_argument&){return true;}
   };
   assert(rejects("(and (service_group unknown))",first,11));
+  assert(rejects("(and (service_group audience_a))",scoped,11));
   assert(rejects("(and (service_group audience_a) (service_person p1))",first,11));
   assert(s.replace(group(2,{"p1","p3"}),11)==Result::accepted);
   assert(rejects("(and (service_group audience_a))",first,11));
+  assert(rejects("(and (service_group request_group))",scoped,11));
   auto second=group_context(s.snapshot(11),cfg);
   assert(lower_group_goal("(and (service_group audience_a))",macro,second,s.snapshot(11),11)=="(and (service_person p1) (service_person p3))");
   // Missing member is not silently excluded from a stale/ambiguous group.

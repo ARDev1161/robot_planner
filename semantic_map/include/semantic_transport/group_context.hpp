@@ -1,6 +1,7 @@
 #pragma once
 #include "semantic_transport/pddl_projection.hpp"
 #include <tuple>
+#include <optional>
 
 namespace semantic_transport {
 // Separate consumer-side goal context. No grouping, perception or inference
@@ -24,6 +25,12 @@ struct GroupMacro {
   std::string macro_predicate, member_predicate;
 };
 GroupContext group_context(const Snapshot& snapshot,const GroupConfig& config);
+// Request resolver supplies the selected physical group id and, if the
+// command explicitly specifies one, the expected cardinality. The
+// translation alias is local to this request, not a world entity.
+GroupContext admit_group_request(const GroupContext& available,
+    const std::string& group_id,const std::string& translation_alias,
+    std::optional<std::size_t> expected_members = std::nullopt);
 // Lower a single configured group-goal macro only if the admitted map and
 // source-version binding is still current. The actual PDDL validator and
 // planner must then validate the expanded goal against the execution domain.

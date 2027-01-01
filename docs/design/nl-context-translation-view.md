@@ -28,3 +28,12 @@ the production NL, merge and zone sources with GoogleTest; 26/26 passed
 including the two new view/translator tests. Existing talk.cpp precedence
 warning unchanged. Model generation in these unit tests is explicitly scripted;
 this checks the runtime contract, not model accuracy or physical execution.
+
+The semantic transport now exposes `admit_group_request`. An independent
+request resolver supplies the chosen real group ID and optional explicit
+recipient count. It rejects missing membership and count conflicts (including
+zero); only the chosen group's roster is bound to the local alias. The
+existing post-inference freshness gate continues to reject changed relevant
+source versions/map epochs. Other groups in the same snapshot remain outside
+the request. This is a typed admission step, not a language/group resolver.
+All six standalone native semantic/grammar contracts passed.

@@ -69,6 +69,21 @@ GroupContext group_context(const Snapshot& snapshot,const GroupConfig& config) {
     if(!roster.empty()&&roster.size()<=config.max_members&&!invalid.count(group))out.groups.emplace(group,std::vector<std::string>(roster.begin(),roster.end()));
   return out;
 }
+GroupContext admit_group_request(const GroupContext& available,
+    const std::string& group_id,const std::string& translation_alias,
+    std::optional<std::size_t> expected_members) {
+  if(!symbol(group_id)||!symbol(translation_alias)||translation_alias=="and"||translation_alias=="none")
+    throw std::invalid_argument("invalid request group identity");
+  const auto found=available.groups.find(group_id);
+  if(found==available.groups.end()||found->second.empty())
+    throw std::invalid_argument("request group not resolved");
+  if(expected_members&&*expected_members!=found->second.size())
+    throw std::invalid_argument("request count conflicts with resolved group");
+  auto admitted=available;
+  admitted.groups.clear();
+  admitted.groups.emplace(translation_alias,found->second);
+  return admitted;
+}
 std::string lower_group_goal(const std::string& raw,const GroupMacro& macro,
                              const GroupContext& admitted,const Snapshot& current,Time now) {
   if(!symbol(macro.macro_predicate)||!symbol(macro.member_predicate)||macro.macro_predicate==macro.member_predicate)
