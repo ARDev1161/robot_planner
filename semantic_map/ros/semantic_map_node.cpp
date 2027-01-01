@@ -21,6 +21,7 @@ public:
     store_=std::make_unique<Store>(epoch_,limits);
     auto qos=rclcpp::QoS(1).reliable().transient_local();
     output_=create_publisher<std_msgs::msg::String>("/semantic_map/snapshot",qos);
+    planning_output_=create_publisher<std_msgs::msg::String>("/semantic_map/planning_snapshot",qos);
     // Producers own complete batches; subscription depth is bounded.
     input_=create_subscription<std_msgs::msg::String>("/semantic_map/batch",rclcpp::QoS(16).reliable(),
       [this](std_msgs::msg::String::ConstSharedPtr m) {
@@ -56,14 +57,15 @@ private:
       auto keys=store_->active_keys(t);
       if(published_ && last_revision_==epoch_.revision && keys==last_keys_) return;
       auto s=store_->snapshot(t);
-      std_msgs::msg::String msg;msg.data=encode_snapshot(s);
-      output_->publish(msg);last_keys_=std::move(keys);last_revision_=s.map.revision;published_=true;
+      std_msgs::msg::String msg,planning;msg.data=encode_snapshot(s);
+      planning.data=encode_snapshot(store_->planning_snapshot(t));
+      output_->publish(msg);planning_output_->publish(planning);last_keys_=std::move(keys);last_revision_=s.map.revision;published_=true;
     } catch(const std::exception &e) {
       // A clock reset or serialization failure must not keep advertising a stale world.
       fault_=true;
       RCLCPP_ERROR(get_logger(),"semantic map stopped; restart with a fresh clock session: %s",e.what());
       std_msgs::msg::String msg;msg.data=encode_snapshot({epoch_,std::max<Time>(0,t),{}});
-      output_->publish(msg);
+      output_->publish(msg);planning_output_->publish(msg);
     }
   }
   MapEpoch epoch_;
@@ -72,7 +74,7 @@ private:
   std::vector<std::pair<std::string,std::uint64_t>> last_keys_;
   std::uint64_t last_revision_=0;
   bool fault_=false,published_=false;
-  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr output_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr output_,planning_output_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr input_,epoch_sub_;
   rclcpp::TimerBase::SharedPtr timer_;
 };

@@ -76,7 +76,7 @@ public:
   ProjectionNode():Node("semantic_pddl"),cfg_(config(declare_parameter<std::string>("config_file",""))) {
     auto qos=rclcpp::QoS(1).reliable().transient_local();
     output_=create_publisher<std_msgs::msg::String>("/pddl/semantic_map",qos);
-    input_=create_subscription<std_msgs::msg::String>("/semantic_map/snapshot",qos,
+    input_=create_subscription<std_msgs::msg::String>(declare_parameter<std::string>("snapshot_topic","/semantic_map/planning_snapshot"),qos,
       [this](std_msgs::msg::String::ConstSharedPtr m) {
         try {
           auto s=decode_snapshot(m->data);

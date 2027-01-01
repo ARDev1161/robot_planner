@@ -73,5 +73,15 @@ int main() {
   auto mapped=project_pddl(identities.snapshot(1),{"office",1,"map"},cfg,world.objects);
   assert(mapped.fragment.objects.size()==1&&mapped.fragment.objects[0].first=="person_42");
   assert(mapped.fragment.facts.size()==1&&has(mapped.fragment.facts,{"person_at","person_42","zone_conf"}));
+  const auto compact=identities.planning_snapshot(1);
+  for(const auto &entry:compact.batches)for(const auto &o:entry->observations)
+    assert(std::holds_alternative<Unknown>(o.geometry));
+  const auto compact_projection=project_pddl(compact,{"office",1,"map"},cfg,world.objects);
+  assert(compact_projection.fragment.objects==mapped.fragment.objects);
+  assert(compact_projection.fragment.facts==mapped.fragment.facts);
+  assert(compact.batches[0]->observations[0].id=="anonymous_bearing");
+  assert(!reported_entity(compact.batches[0]->observations[0]));
+  assert(reported_entity(compact.batches[0]->observations[1])=="person_42");
+
   std::cout<<"semantic PDDL projection: 5→4 recipients, seat change, rejection contracts passed\n";
 }

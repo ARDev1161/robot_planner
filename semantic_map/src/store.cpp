@@ -192,7 +192,10 @@ std::vector<std::pair<std::string,std::uint64_t>> Store::active_keys(Time now) c
   return keys;
 }
 
-Snapshot Store::snapshot(Time now) const {
+Snapshot Store::snapshot(Time now) const {return snapshot_impl(now,true);}
+Snapshot Store::planning_snapshot(Time now) const {return snapshot_impl(now,false);}
+
+Snapshot Store::snapshot_impl(Time now,bool include_geometry) const {
   std::lock_guard<std::mutex> g(mutex_);advance_clock(now);
   namespace core=::semantic_map;
   const auto records=records_->snapshot();
@@ -205,6 +208,13 @@ Snapshot Store::snapshot(Time now) const {
     for(auto it=records.observations.lower_bound({source,""});
         it!=records.observations.end()&&it->first.first==source;++it) {
       const auto &o=*it->second;
+      if(!include_geometry) {
+        Observation observation{o.id,static_cast<Kind>(std::get<std::int64_t>(o.attributes.at("reported_kind"))),
+          std::get<std::string>(o.attributes.at("reported_label")),Unknown{},o.confidence.value(),{}};
+        observation.entity_id=o.entity_id;
+        b.observations.push_back(std::move(observation));
+        continue;
+      }
       auto geometry=std::visit([&](const auto &v)->Geometry {
         using T=std::decay_t<decltype(v)>;
         if constexpr(std::is_same_v<T,core::Point>)return Point{xyz(v.position)};

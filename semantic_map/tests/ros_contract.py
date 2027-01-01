@@ -9,6 +9,7 @@ def main():
     for k in ("store","projection","aggregator","output"):
         p.add_argument("--"+k,type=pathlib.Path,required=True)
     p.add_argument("--group-probe",type=pathlib.Path)
+    p.add_argument("--legacy-projector",action="store_true")
     a=p.parse_args();a.output.mkdir(parents=True,exist_ok=True)
     epoch={"id":"test_office","revision":1,"frame":"map"}
     domain="(define (domain office) (:requirements :typing) (:types person zone surface) (:predicates (person_at ?p - person ?z - zone) (recipient_surface ?p - person ?s - surface)))"
@@ -22,12 +23,13 @@ def main():
     rclpy.init();node=rclpy.create_node("semantic_map_contract")
     q=QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE,durability=DurabilityPolicy.TRANSIENT_LOCAL)
     pubs={name:node.create_publisher(String,name,q) for name in ("/semantic_map/batch","/semantic_map/epoch","/semantic_map/planning_context","/pddl/map")}
-    seen=[]; snapshots=[]; sub=node.create_subscription(String,"/pddl/problem",lambda m:seen.append(m.data),q)
+    seen=[]; snapshots=[]; planning_snapshots=[]; sub=node.create_subscription(String,"/pddl/problem",lambda m:seen.append(m.data),q)
     sub2=node.create_subscription(String,"/semantic_map/snapshot",lambda m:snapshots.append(json.loads(m.data)),q)
+    sub3=node.create_subscription(String,"/semantic_map/planning_snapshot",lambda m:planning_snapshots.append(json.loads(m.data)),q)
     params=lambda *args:["--ros-args",*sum((["-p",v] for v in args),[])]
     commands=[
         [str(a.store.resolve()),*params("map_id:=test_office","allowed_sources:=[mock_vision,mock_dialogue,mock_audio,mock_tracker]")],
-        [str(a.projection.resolve()),*params(f"config_file:={config.resolve()}")],
+        [str(a.projection.resolve()),*params(f"config_file:={config.resolve()}",*([ "snapshot_topic:=/semantic_map/snapshot"] if a.legacy_projector else []))],
         [str(a.aggregator.resolve()),*params(f"domain_file:={d.resolve()}","type_map:=[zone:zone]",
                 "sync_problem_expert:=false","fragment_topics:=[/pddl/map,/pddl/semantic_map]",f"problem_output_file:={a.output.resolve()/'problem.pddl'}")]]
     procs=[];logs=[]
@@ -168,7 +170,21 @@ def main():
             (a.output/"spatial.pddl").write_text(r)
             geometry_checked=True;break
         assert geometry_checked
-        (a.output/"result.json").write_text(json.dumps({"explicit_identity_and_geometry":geometry_checked,"weighted_audio_roundtrip":audio_checked,"context_expiry_removed":True,"group_context_checked":bool(a.group_probe),"scope":"live ROS2, actual aggregator, mocked perception; no physical motion","five":5,"four":4,"seat_changed":True,"expired_removed":True,"old_revision_rejected":True,"new_revision_accepted":True},indent=2))
+        end=time.monotonic()+3;compact_checked=False
+        while time.monotonic()<end:
+            rclpy.spin_once(node,timeout_sec=.05)
+            if not planning_snapshots:continue
+            snap=planning_snapshots[-1]
+            batch=[v for v in snap["batches"] if v["source"]=="mock_tracker"]
+            if not batch:continue
+            assert all(o["geometry"]=={"type":"unknown"} for b in snap["batches"] for o in b["observations"])
+            by_id={v["id"]:v for v in batch[0]["observations"]}
+            assert by_id["track_42"]["entity_id"]=="person_extra"
+            assert "entity_id" not in by_id["anonymous_region"] or by_id["anonymous_region"]["entity_id"] is None
+            (a.output/"planning-snapshot.json").write_text(json.dumps(snap,indent=2))
+            compact_checked=True;break
+        assert compact_checked
+        (a.output/"result.json").write_text(json.dumps({"legacy_projector":a.legacy_projector,"compact_planning_view_checked":compact_checked,"explicit_identity_and_geometry":geometry_checked,"weighted_audio_roundtrip":audio_checked,"context_expiry_removed":True,"group_context_checked":bool(a.group_probe),"scope":"live ROS2, actual aggregator, mocked perception; no physical motion","five":5,"four":4,"seat_changed":True,"expired_removed":True,"old_revision_rejected":True,"new_revision_accepted":True},indent=2))
         print("LIVE SEMANTIC MAP ROS CONTRACT PASSED",flush=True)
     finally:
         for child in reversed(procs):child.terminate()

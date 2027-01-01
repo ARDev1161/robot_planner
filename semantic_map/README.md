@@ -56,7 +56,8 @@ a classifier or controls actuators.
 |---|---|---|
 | /semantic_map/batch | std_msgs/msg/String | Input, reliable volatile; a complete source-owned schema-1 or schema-2 JSON batch |
 | /semantic_map/epoch | std_msgs/msg/String | Input, reliable transient-local; explicit map owner epoch |
-| /semantic_map/snapshot | std_msgs/msg/String | Output, reliable transient-local; immutable snapshot serialized only after a batch/expiry/epoch change |
+| /semantic_map/snapshot | std_msgs/msg/String | Output, reliable transient-local; complete spatial snapshot serialized only after a batch/expiry/epoch change |
+| /semantic_map/planning_snapshot | std_msgs/msg/String | Output, reliable transient-local; same versioned sources, explicit identities and relations, without spatial payload (default projector input) |
 | /semantic_map/planning_context | std_msgs/msg/String | Input to projector, reliable transient-local; exact map epoch, stamp, TTL, authoritative external object/type IDs |
 | /pddl/semantic_map | std_msgs/msg/String | Output from projector; configured PDDL objects and init facts, including replacement with an empty fragment when expired |
 
@@ -69,6 +70,12 @@ ros2 run robot_planner semantic_pddl_node --ros-args -p config_file:=/path/to/pr
 ```
 
 Add `/pddl/semantic_map` to the aggregator's `fragment_topics`.
+The projector defaults to `/semantic_map/planning_snapshot`; configure
+`-p snapshot_topic:=/semantic_map/snapshot` for a legacy publisher or
+recording without the compact view. The full spatial snapshot remains
+available to visualization, perception and VLM consumers. The compact
+view is not a spatial map and must not be used for navigation or
+geometric reasoning.
 Do not run the projector until the map owner emits a matching planning
 context. This is an explicit integration contract, not an automatic
 MapAnnotator epoch publisher. The context must be refreshed within its TTL.
@@ -186,3 +193,32 @@ entity ID rather than the observation ID. Anonymous audio and polygons were
 not projected even with a matching class rule. The group dependency scope
 is tested against unrelated audio updates and a newly active configured
 member producer. Legacy producer schema-1 semantics remain compatible.
+
+### Planning-view resource measurement (synthetic)
+
+The PDDL projector needs identity, type, confidence, explicit relations
+and freshness, not point-cloud coordinates. The compact view is derived
+directly from the canonical immutable records, not from a second stored
+world map. Anonymous identity stays anonymous, and the same projection
+validation applies. The node still publishes the complete snapshot for
+spatial consumers. The actual ROS contract checks both topics and the
+resulting identical PDDL facts.
+
+Native x86-64 Linux, GCC 14.2, -O2, eight producers, 60 update/serialize/
+parse iterations at each size. Each producer reports one synthetic
+weighted cloud. Times are wall-clock averages, not ROS end-to-end or
+embedded-device benchmarks. Peak RSS includes the original store in
+both modes, so it is not a measurement of the standalone projector.
+
+| Points per producer | Full bytes | Compact bytes | Full encode/decode ms | Compact encode/decode ms | Full/compact peak RSS KiB |
+|---:|---:|---:|---:|---:|---:|
+| 128 | 46,246 | 2,438 | 1.30 / 1.75 | 0.126 / 0.155 | 2,488 / 1,976 |
+| 1,024 | 352,798 | 2,438 | 11.28 / 18.76 | 0.080 / 0.103 | 6,564 / 2,232 |
+| 4,096 | 1,425,614 | 2,438 | 43.86 / 131.30 | 0.080 / 0.094 | 20,572 / 3,260 |
+
+Build the optional benchmark with `-DSEMANTIC_MAP_BUILD_BENCHMARKS=ON`
+and run `semantic_map_planning_benchmark 4096 full` and
+`semantic_map_planning_benchmark 4096 compact`. The benchmark is not a
+CI timing gate. The original store and full spatial snapshot have not
+been discarded; the improvement applies specifically to the planning
+view and downstream parser.

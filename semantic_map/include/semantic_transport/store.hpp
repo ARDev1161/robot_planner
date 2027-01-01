@@ -100,6 +100,8 @@ public:
   explicit Store(MapEpoch map, Limits limits = {});
   Result replace(Batch batch, Time now);
   Snapshot snapshot(Time now) const;
+  // Projection-only metadata view; no position, uncertainty or spatial payload copying.
+  Snapshot planning_snapshot(Time now) const;
   ::semantic_map::Snapshot canonical_snapshot(Time now) const;
   std::vector<std::pair<std::string,std::uint64_t>> active_keys(Time now) const;
   bool advance_map(MapEpoch map);
@@ -115,6 +117,7 @@ private:
     ::semantic_map::Provenance provenance;
     bool active;
   };
+  Snapshot snapshot_impl(Time now,bool include_geometry) const;
   void prune_expired(Time now) const;
   void advance_clock(Time now) const;
   std::unique_ptr<::semantic_map::Store> records_;
