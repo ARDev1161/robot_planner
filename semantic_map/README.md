@@ -19,9 +19,10 @@ flowchart LR
 A batch is a complete replacement for one producer. It includes source,
 monotonic sequence, observation timestamp and TTL (nanoseconds in one clock
 session), exact map identity/revision/frame, entities, and explicit relations.
-Entity geometry supports a point, axis-aligned 3D box or point cloud, with
-confidence and optional positional covariance. Unknown classes are retained.
-The independent canonical library owns immutable observations and relations. The transport retains only source sequence/TTL/provenance metadata and reconstructs compatibility DTOs transiently on publication. The canonical identity field is a reported reference, not an implicit declaration of entity ownership. Unweighted v1 point clouds retain each point with equal relative weight; this does not claim probability mass. Optional batch provenance (observed/estimated/simulated/declared) defaults to declared for older producers. Expired payloads are freed when the container is serviced; the bounded
+Entity geometry supports a point, axis-aligned 3D box, legacy point cloud,
+explicit weighted point cloud or direction/bearing, with confidence and
+optional positional covariance. A bearing also preserves angular standard deviation. Unknown classes are retained.
+The independent canonical library owns immutable observations and relations. The transport retains only source sequence/TTL/provenance metadata and reconstructs compatibility DTOs transiently on publication. The canonical identity field is a reported reference, not an implicit declaration of entity ownership. Unweighted v1 point clouds retain each point with equal relative weight; this does not claim probability mass. Schema 2 weighted clouds preserve explicit weight semantics (relative weight, probability mass, or density) and each sample weight. Probability masses must sum to one; relative weights and density are not silently normalized. Bearings retain azimuth, elevation and optional angular standard deviation, not an invented source position. Optional batch provenance (observed/estimated/simulated/declared) defaults to declared for older producers. Expired payloads are freed when the container is serviced; the bounded
 source watermark remains, preventing replays. Snapshots own immutable data.
 
 The separate PDDL projector uses an explicit producer/class mapping and
@@ -55,7 +56,7 @@ a classifier or controls actuators.
 
 | Topic | Type | Direction and contract |
 |---|---|---|
-| /semantic_map/batch | std_msgs/msg/String | Input, reliable volatile; a complete source-owned, schema-1 JSON batch |
+| /semantic_map/batch | std_msgs/msg/String | Input, reliable volatile; a complete source-owned schema-1 or schema-2 JSON batch |
 | /semantic_map/epoch | std_msgs/msg/String | Input, reliable transient-local; explicit map owner epoch |
 | /semantic_map/snapshot | std_msgs/msg/String | Output, reliable transient-local; immutable snapshot serialized only after a batch/expiry/epoch change |
 | /semantic_map/planning_context | std_msgs/msg/String | Input to projector, reliable transient-local; exact map epoch, stamp, TTL, authoritative external object/type IDs |
@@ -81,6 +82,25 @@ Example batch (stamp_ns must be actual ROS time, not this illustrative value):
 ```json
 {"schema":1,"map":{"id":"office_a","revision":1,"frame":"map"},"source":"camera","sequence":1,"stamp_ns":123,"ttl_ns":2000000000,"observations":[{"id":"person_1","kind":"person","label":"person","geometry":{"type":"box","min":[1,2,0],"max":[1.5,2.5,1.8]},"confidence":0.93}],"relations":[{"subject":"person_1","predicate":"located_in","target":"zone_19","confidence":0.95}]}
 ```
+
+### Explicit audio evidence (schema 2)
+
+The new geometry discriminants are opt-in. Legacy messages and
+snapshots containing only legacy batches remain schema 1. A snapshot
+with schema-2 evidence is schema 2 and may contain unchanged schema-1
+producer batches. The epoch and planning-context messages remain schema 1.
+Consumers must accept both versions before receiving new data.
+Example geometry values:
+
+```json
+{"type":"bearing","azimuth_rad":0.4,"elevation_rad":-0.2,"angular_stddev_rad":0.08}
+{"type":"weighted_cloud","weight_semantics":"probability_mass","points":[{"position":[1,2,3],"weight":0.25},{"position":[3,2,1],"weight":0.75}]}
+```
+
+The adapter does not infer speaker identity, resolve sound localization,
+or turn an audio observation into a PDDL fact without an explicit
+consumer mapping. The canonical library also supports pose and polygon;
+those variants have not yet been exposed by this wire adapter.
 
 The transport is a bounded interoperability layer (1 MiB/batch, 16 MiB/snapshot,
 up to eight configured producers), not a high-rate raw point cloud transport.
@@ -135,3 +155,13 @@ PDDL aggregator and Kairos planner. This is not yet a live LLM ROS node:
 the runtime must pass the exact admitted snapshot binding into the
 translator, revalidate on goal admission, and implement consumer-specific
 item/recipient grounding and the physical skills.
+
+### 2027-01-01 verification
+
+Native store, wire, projection, group context and GBNF contracts passed
+with GCC 14.2 and strict warnings; the canonical core's three tests passed.
+The live Jazzy store/projector/actual aggregator contract passed with both
+legacy vision/dialogue and schema-2 simulated audio evidence. The snapshot
+retained exact weights and bearing uncertainty; no audio observation was
+converted into an unsupported PDDL identity or recipient. The 5-to-4
+recipient/group change and expiration/revision checks remained valid.

@@ -26,7 +26,7 @@ def main():
     sub2=node.create_subscription(String,"/semantic_map/snapshot",lambda m:snapshots.append(json.loads(m.data)),q)
     params=lambda *args:["--ros-args",*sum((["-p",v] for v in args),[])]
     commands=[
-        [str(a.store.resolve()),*params("map_id:=test_office","allowed_sources:=[mock_vision,mock_dialogue]")],
+        [str(a.store.resolve()),*params("map_id:=test_office","allowed_sources:=[mock_vision,mock_dialogue,mock_audio]")],
         [str(a.projection.resolve()),*params(f"config_file:={config.resolve()}")],
         [str(a.aggregator.resolve()),*params(f"domain_file:={d.resolve()}","type_map:=[zone:zone]",
                 "sync_problem_expert:=false","fragment_topics:=[/pddl/map,/pddl/semantic_map]",f"problem_output_file:={a.output.resolve()/'problem.pddl'}")]]
@@ -87,8 +87,35 @@ def main():
         (a.output/"five-observations.json").write_text(json.dumps(b,indent=2))
         assert "(person_at person_1 zone_conf)" in r
         check_group(5,1)
+        # Audio may report uncertainty independently without asserting a person
+        # identity, location, or recipient fact. Preserve weights and bearings.
+        audio={"schema":2,"map":epoch.copy(),"source":"mock_audio","provenance":"simulated",
+               "sequence":1,"stamp_ns":now(),"ttl_ns":15_000_000_000,
+               "observations":[
+                   {"id":"sound_hypothesis","kind":"sound_source","label":"speech","confidence":.8,
+                    "geometry":{"type":"weighted_cloud","weight_semantics":"probability_mass",
+                                "points":[{"position":[1,2,3],"weight":.25},{"position":[3,2,1],"weight":.75}]}},
+                   {"id":"direction","kind":"sound_source","label":"speech","confidence":.9,
+                    "geometry":{"type":"bearing","azimuth_rad":.4,"elevation_rad":-.2,"angular_stddev_rad":.08}}],
+               "relations":[]}
+        end=time.monotonic()+4; audio_checked=False
+        while time.monotonic()<end:
+            send("/semantic_map/batch",audio);rclpy.spin_once(node,timeout_sec=.05)
+            if not snapshots:continue
+            snap=snapshots[-1]
+            matches=[v for v in snap["batches"] if v["source"]=="mock_audio"]
+            if not matches:continue
+            assert snap["schema"]==2 and matches[0]["schema"]==2
+            by_id={v["id"]:v["geometry"] for v in matches[0]["observations"]}
+            assert by_id["sound_hypothesis"]["points"][1]["weight"]==.75
+            assert by_id["direction"]["angular_stddev_rad"]==.08
+            (a.output/"audio-snapshot.json").write_text(json.dumps(snap,indent=2))
+            audio_checked=True;break
+        assert audio_checked
+        assert "sound_hypothesis" not in seen[-1] and "direction" not in seen[-1]
         b2=batch(4,2,move=True,ttl=3_000_000_000)
         r=wait(lambda s:"(recipient_surface person_4 seat_alt)" in s and "person_5" not in s,republish=lambda:send("/semantic_map/batch",b2))
+        assert "sound_hypothesis" not in r and "direction" not in r
         (a.output/"four.pddl").write_text(r)
         (a.output/"four-observations.json").write_text(json.dumps(b2,indent=2))
         check_group(4,2)
@@ -113,7 +140,7 @@ def main():
         wait(lambda s:"person_1" not in s and "zone_conf - zone" in s)
         send("/semantic_map/planning_context",context())
         wait(lambda s:"(person_at person_1 zone_conf)" in s)
-        (a.output/"result.json").write_text(json.dumps({"context_expiry_removed":True,"group_context_checked":bool(a.group_probe),"scope":"live ROS2, actual aggregator, mocked perception; no physical motion","five":5,"four":4,"seat_changed":True,"expired_removed":True,"old_revision_rejected":True,"new_revision_accepted":True},indent=2))
+        (a.output/"result.json").write_text(json.dumps({"weighted_audio_roundtrip":audio_checked,"context_expiry_removed":True,"group_context_checked":bool(a.group_probe),"scope":"live ROS2, actual aggregator, mocked perception; no physical motion","five":5,"four":4,"seat_changed":True,"expired_removed":True,"old_revision_rejected":True,"new_revision_accepted":True},indent=2))
         print("LIVE SEMANTIC MAP ROS CONTRACT PASSED",flush=True)
     finally:
         for child in reversed(procs):child.terminate()

@@ -25,7 +25,16 @@ struct MapEpoch {
 struct Point { Vec3 position; };
 struct Box { Vec3 min, max; };
 struct Cloud { std::vector<Vec3> points; };
-using Geometry = std::variant<Point, Box, Cloud>;
+struct WeightedPoint { Vec3 position; double weight; };
+struct WeightedCloud {
+  std::vector<WeightedPoint> points;
+  ::semantic_map::WeightSemantics semantics{::semantic_map::WeightSemantics::RelativeWeight};
+};
+struct Bearing {
+  double azimuth_rad, elevation_rad;
+  std::optional<double> angular_stddev_rad;
+};
+using Geometry = std::variant<Point, Box, Cloud, WeightedCloud, Bearing>;
 enum class Kind { person, robot, object, sound_source, other };
 
 struct Observation {

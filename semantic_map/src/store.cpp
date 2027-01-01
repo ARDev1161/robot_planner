@@ -54,10 +54,19 @@ bool geometry(const Geometry &g,std::size_t &remaining) {
     else if constexpr(std::is_same_v<T,Box>) {
       return vector(v.min) && vector(v.max) &&
         v.min[0]<=v.max[0] && v.min[1]<=v.max[1] && v.min[2]<=v.max[2];
-    } else {
+    } else if constexpr(std::is_same_v<T,Cloud>) {
       if(v.points.empty() || v.points.size()>remaining) return false;
       remaining-=v.points.size();
       return std::all_of(v.points.begin(),v.points.end(),vector);
+    } else if constexpr(std::is_same_v<T,WeightedCloud>) {
+      if(v.points.empty() || v.points.size()>remaining) return false;
+      remaining-=v.points.size();
+      return std::all_of(v.points.begin(),v.points.end(),[](const auto &p){
+        return vector(p.position)&&std::isfinite(p.weight)&&p.weight>=0;
+      }); // canonical store also checks declared weight semantics/normalization
+    } else {
+      return std::isfinite(v.azimuth_rad)&&std::isfinite(v.elevation_rad)&&
+          (!v.angular_stddev_rad||(std::isfinite(*v.angular_stddev_rad)&&*v.angular_stddev_rad>=0));
     }
   },g);
 }
@@ -111,16 +120,21 @@ Result Store::replace(Batch batch,Time now) {
       using T=std::decay_t<decltype(v)>;
       if constexpr(std::is_same_v<T,Point>) return core::Point{xyz(v.position),{}};
       else if constexpr(std::is_same_v<T,Box>) return core::Aabb{xyz(v.min),xyz(v.max)};
-      else {
+      else if constexpr(std::is_same_v<T,Cloud>) {
         core::WeightedCloud cloud;cloud.points.reserve(v.points.size());
         for(const auto &p:v.points) cloud.points.push_back({xyz(p),1.});
         return cloud; // relative weights; v1 wire has no measured weights
-      }
+      } else if constexpr(std::is_same_v<T,WeightedCloud>) {
+        core::WeightedCloud cloud;cloud.semantics=v.semantics;cloud.points.reserve(v.points.size());
+        for(const auto &p:v.points) cloud.points.push_back({xyz(p.position),p.weight});
+        return cloud;
+      } else return core::Bearing{v.azimuth_rad,v.elevation_rad,v.angular_stddev_rad};
     },o.geometry);
     // A sensor's reported identity is not authoritative entity ownership.
     // No fusion or implicit declaration; multiple sources may report the
     // same identity in independently owned observations.
-    replacement.observations.push_back({o.id,stamp,"semantic_transport_v1",o.id,
+    const bool extended=std::holds_alternative<WeightedCloud>(o.geometry)||std::holds_alternative<Bearing>(o.geometry);
+    replacement.observations.push_back({o.id,stamp,extended?"semantic_transport_v2":"semantic_transport_v1",o.id,
         std::move(spatial),o.confidence,{{"reported_kind",static_cast<std::int64_t>(o.kind)},
         {"reported_label",std::move(o.label)}},o.covariance});
   }
@@ -183,10 +197,17 @@ Snapshot Store::snapshot(Time now) const {
         if constexpr(std::is_same_v<T,core::Point>)return Point{xyz(v.position)};
         else if constexpr(std::is_same_v<T,core::Aabb>)return Box{xyz(v.min),xyz(v.max)};
         else if constexpr(std::is_same_v<T,core::WeightedCloud>) {
+          if(o.modality=="semantic_transport_v2") {
+            WeightedCloud cloud;cloud.semantics=v.semantics;cloud.points.reserve(v.points.size());
+            for(const auto &p:v.points)cloud.points.push_back({xyz(p.position),p.weight});
+            return cloud;
+          }
           Cloud cloud;cloud.points.reserve(v.points.size());
           for(const auto &p:v.points)cloud.points.push_back(xyz(p.position));
           return cloud;
-        } else throw std::logic_error("canonical record is not expressible in v1 wire");
+        } else if constexpr(std::is_same_v<T,core::Bearing>) {
+          return Bearing{v.azimuth_rad,v.elevation_rad,v.angular_stddev_rad};
+        } else throw std::logic_error("canonical record is not expressible in transport wire");
       },o.spatial);
       b.observations.push_back({o.id,static_cast<Kind>(std::get<std::int64_t>(o.attributes.at("reported_kind"))),
         std::get<std::string>(o.attributes.at("reported_label")),std::move(geometry),o.confidence.value(),o.position_covariance});
