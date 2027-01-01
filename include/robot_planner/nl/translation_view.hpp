@@ -85,6 +85,40 @@ inline TranslationView make_translation_view(
   return view;
 }
 
+// Capability profiles supply explicit goal rules, not action-name heuristics.
+// Each rule is a conjunction of grounded positive facts. Multiple rules for
+// one predicate are alternatives (e.g. either qualified manipulator).
+struct GoalExposureRule
+{
+  std::string predicate;
+  std::vector<Fact> required_facts;
+};
+
+inline TranslationView restrict_translation_goals(
+  TranslationView view, const std::vector<GoalExposureRule> & rules,
+  const std::vector<Fact> & current_positive_facts)
+{
+  const std::set<Fact> facts(current_positive_facts.begin(), current_positive_facts.end());
+  std::set<std::string> allowed;
+  for (const auto & rule : rules) {
+    if (!view.domain.achievable.count(rule.predicate) || !view.domain.predicates.count(rule.predicate)) {
+      throw std::invalid_argument("goal policy refers to a non-achievable predicate");
+    }
+    bool present = true;
+    for (const auto & required : rule.required_facts) {
+      if (required.empty()) {
+        throw std::invalid_argument("empty capability fact");
+      }
+      present = present && facts.count(required) != 0;
+    }
+    if (present) {
+      allowed.insert(rule.predicate);
+    }
+  }
+  view.domain.achievable = std::move(allowed);
+  return view;
+}
+
 // Existing validation normalizes duplicate atoms and retains the last of
 // mutually exclusive goals. For new request-bound flows, never silently
 // discard conflicting requirements.

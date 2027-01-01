@@ -85,3 +85,22 @@ TEST(TranslationView, RecipientPredicatesAndTypedRoster)
   EXPECT_THROW(Translator([](const auto&,const auto&,int){return Generation{"NONE",0.};},invalid,NlSpec{}),std::invalid_argument);
   EXPECT_THROW(make_translation_view(d,objects,"person_group",{{"bad","bad","unknown_type"}},{"request_group"}),std::invalid_argument);
 }
+
+TEST(TranslationView, OnlyCurrentCapabilityBackedGoalsAreExposed)
+{
+  Domain d;
+  d.types={{"robot","object"},{"zone","object"}};
+  d.predicates={{"at",{{"?r","robot"},{"?z","zone"}}},{"ran_to",{{"?r","robot"},{"?z","zone"}}}};
+  d.achievable={"at","ran_to"};
+  const ObjectList objects={{"r","robot"},{"z","zone"}};
+  auto view=make_translation_view(d,objects,"group",{{"serve_group","service"}},{"request_group"});
+  std::vector<GoalExposureRule> rules={{"at",{{"can_walk","r"}}},{"ran_to",{{"can_run","r"}}},
+    {"serve_group",{{"can_walk","r"},{"can_carry","r"}}}};
+  auto limited=restrict_translation_goals(view,rules,{{"can_walk","r"}});
+  auto grammar=buildGrammar(limited.domain,limited.objects);
+  EXPECT_EQ(grammar.goalPredicates,(std::vector<std::string>{"at"}));
+  EXPECT_TRUE(view.domain.achievable.count("ran_to"));
+  limited=restrict_translation_goals(view,rules,{{"can_walk","r"},{"can_carry","r"}});
+  EXPECT_EQ(buildGrammar(limited.domain,limited.objects).goalPredicates,(std::vector<std::string>{"at","serve_group"}));
+  EXPECT_THROW(restrict_translation_goals(view,{{"unknown",{}}},{}),std::invalid_argument);
+}

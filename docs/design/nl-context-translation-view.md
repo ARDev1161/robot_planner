@@ -59,3 +59,19 @@ call happens. The ordinary no-context output format is unchanged.
 Process-level test passed 6/6: exact group prompt/grammar, invalid roster,
 absent group, individual request with no group, original navigation path,
 and original first-pass prompt for an unknown multi-location utterance.
+
+Capability-aware goal exposure: deployment supplies a configurable list of
+goal predicates, each with grounded positive required facts. Rules for
+the same predicate are alternatives. Unlisted goals and rules with missing
+facts are not exposed; a non-achievable configured predicate is a
+configuration error. This filters only the translation view (not the
+executable model). The offline exporter accepts `goal_exposure` and
+`positive_facts` in its `translation_context`. The caller must source
+these from the current authoritative snapshot and recheck before execution.
+
+Recorded G1 office aggregates: full vocabulary 48/47 objects and
+613/603 tokens (5/4 recipients) offered `ran_to` even without can_run;
+the applied profile removes that predicate and reduces the exact Qwen
+prompt to 495/485 tokens. Selected goals are navigation, placement and
+individual/group cup delivery, with walk and measured hand capability
+facts required. No actual new inference or execution asserted.

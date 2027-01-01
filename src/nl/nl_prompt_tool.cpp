@@ -77,6 +77,15 @@ int main()
             objects, context.at("type").get<std::string>(), goals, ids);
         view.roster = roster;
         view.speaker = context.value("speaker", std::string{});
+        if (context.contains("goal_exposure")) {
+          std::vector<GoalExposureRule> rules;
+          for (const auto & rule : context.at("goal_exposure")) {
+            rules.push_back({rule.at("predicate").get<std::string>(),
+              rule.at("required_facts").get<std::vector<Fact>>()});
+          }
+          view = restrict_translation_goals(std::move(view), rules,
+              context.at("positive_facts").get<std::vector<Fact>>());
+        }
         objects = view.objects;
         tr = std::make_unique<Translator>(capture, std::move(view), spec, "", language);
       } else {

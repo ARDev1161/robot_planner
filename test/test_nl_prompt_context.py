@@ -13,7 +13,11 @@ individual=dict(no_group,command="Bring me a cup",goal="(and (cup_delivered p1))
 plain={k:v for k,v in base.items() if k!="translation_context"}
 plain.update(command="Go to hall",goal="(and (at r hall))")
 unknown=dict(plain,command="Съезди в переплётную и в бумажную",goal=None)
-rows=[base,bad,no_group,individual,plain,unknown]
+limited=dict(base,translation_context={**base["translation_context"],
+    "goal_exposure":[{"predicate":"at","required_facts":[["can_walk","r"]]},
+                      {"predicate":"cup_delivered_group","required_facts":[["can_carry","r"]]}],
+    "positive_facts":[["can_walk","r"]]})
+rows=[base,bad,no_group,individual,plain,unknown,limited]
 result=subprocess.run([sys.argv[1]],input=''.join(json.dumps(x)+'\n' for x in rows),text=True,capture_output=True,check=True)
 out=[json.loads(x) for x in result.stdout.splitlines()]
 assert out[0]["ok"],out[0]
@@ -25,4 +29,5 @@ assert out[3]["ok"],out[3]
 assert "cup_delivered_group" not in out[3]["grammar"],out[3]
 assert out[4]["ok"],out[4]
 assert out[5]["ok"] and out[5]["messages"][0]["content"].startswith("Translate the operator command"),out[5]
-print("NL prompt process contract passed (6 cases)")
+assert not out[6]["ok"],out[6]
+print("NL prompt process contract passed (7 cases)")
