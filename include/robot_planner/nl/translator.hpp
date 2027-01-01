@@ -18,6 +18,7 @@
 
 #include "robot_planner/nl/llm_types.hpp"
 #include "robot_planner/nl/pddl.hpp"
+#include "robot_planner/nl/translation_view.hpp"
 
 namespace robot_planner::nl
 {
@@ -62,6 +63,11 @@ class Translator
 {
 public:
   Translator(GenerateFn llm, const std::string & domain_text, const ObjectList & objects, NlSpec spec,
+             std::string synonyms_file = "", std::string language = "ru", int max_goal_atoms = 6);
+
+  // A request-bound translation-only schema. The result is not an executable
+  // goal until the caller validates the unchanged context and lowers virtual atoms.
+  Translator(GenerateFn llm, TranslationView view, NlSpec spec,
              std::string synonyms_file = "", std::string language = "ru", int max_goal_atoms = 6);
 
   // Current problem objects; rebuilds the grammar when they change.
@@ -111,6 +117,7 @@ private:
   std::string synonyms_file_;
   std::string language_;
   int max_goal_atoms_;
+  std::set<std::string> bound_context_ids_;
   std::map<std::string, std::vector<std::string>> learned_;
 
   std::map<std::string, std::vector<std::string>> extra_names_;
@@ -153,3 +160,4 @@ private:
 };
 
 }  // namespace robot_planner::nl
+

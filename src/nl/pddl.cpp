@@ -176,6 +176,9 @@ std::string ruleName(const std::string & prefix, const std::string & name)
 
 bool Domain::isSubtype(std::string type, const std::string & parent) const
 {
+  if (translation_only_types.count(type) || translation_only_types.count(parent)) {
+    return type == parent;
+  }
   std::set<std::string> seen;
   while (!type.empty() && !seen.count(type)) {
     if (type == parent) {

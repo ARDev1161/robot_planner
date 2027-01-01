@@ -142,7 +142,14 @@ nlohmann::json Result::toJson() const
 
 Translator::Translator(GenerateFn llm, const std::string & domain_text, const ObjectList & objects,
                        NlSpec spec, std::string synonyms_file, std::string language, int max_goal_atoms)
-: llm_(std::move(llm)), domain_(parseDomain(domain_text)), spec_(std::move(spec)),
+: Translator(std::move(llm), TranslationView{parseDomain(domain_text), objects}, std::move(spec),
+    std::move(synonyms_file), std::move(language), max_goal_atoms)
+{
+}
+
+Translator::Translator(GenerateFn llm, TranslationView view, NlSpec spec,
+                       std::string synonyms_file, std::string language, int max_goal_atoms)
+: llm_(std::move(llm)), domain_(std::move(view.domain)), spec_(std::move(spec)),
   synonyms_file_(std::move(synonyms_file)), language_(std::move(language)), max_goal_atoms_(max_goal_atoms)
 {
   if (!messages().count(language_)) {
@@ -152,7 +159,12 @@ Translator::Translator(GenerateFn llm, const std::string & domain_text, const Ob
     std::ifstream in(synonyms_file_);
     learned_ = nlohmann::json::parse(in).get<std::map<std::string, std::vector<std::string>>>();
   }
-  setObjects(objects);
+  for (const auto & [id, type] : view.objects) {
+    if (domain_.translation_only_types.count(type)) {
+      bound_context_ids_.insert(id);
+    }
+  }
+  setObjects(view.objects);
 }
 
 std::string Translator::message(const std::string & key) const
@@ -163,10 +175,22 @@ std::string Translator::message(const std::string & key) const
 void Translator::setObjects(const ObjectList & objects)
 {
   ObjectList ids;
+  std::set<std::string> unique_ids;
   for (const auto & [o, t] : objects) {
     const auto lt = toLower(t);
     auto m = spec_.type_map.find(lt);
-    ids.emplace_back(toLower(o), m == spec_.type_map.end() ? lt : m->second);
+    const auto type = m == spec_.type_map.end() ? lt : m->second;
+    const auto id = toLower(o);
+    if (!domain_.translation_only_types.empty() && !unique_ids.insert(id).second) {
+      throw std::invalid_argument("duplicate translation object");
+    }
+    if (domain_.translation_only_types.count(type) && !bound_context_ids_.count(id)) {
+      throw std::invalid_argument("context object is not admitted for this request");
+    }
+    if (bound_context_ids_.count(id) && !domain_.translation_only_types.count(type)) {
+      throw std::invalid_argument("cannot change admitted context object type");
+    }
+    ids.emplace_back(id, type);
   }
   if (have_objects_ && ids == ids_ && !names_changed_) {
     return;
@@ -194,6 +218,14 @@ void Translator::setObjects(const ObjectList & objects)
   lab_objects_.clear();
   // ASCII labels for the model: some grammar engines split multi-byte characters
   std::set<std::string> used;
+  if (!domain_.translation_only_types.empty()) {
+    for (const auto & [predicate, params] : domain_.predicates) {
+      used.insert(predicate);
+    }
+    used.insert("and");
+    used.insert("none");
+    used.insert(bound_context_ids_.begin(), bound_context_ids_.end());
+  }
   ObjectList lab_objects;
   for (const auto & [o, t] : ids_) {
     type_of_[o] = t;
@@ -206,11 +238,18 @@ void Translator::setObjects(const ObjectList & objects)
     }
     cand.push_back(o);
     std::string lab = o;
+    if (bound_context_ids_.count(o)) {
+      cand = {o};
+      used.erase(o);  // reserved for this admitted id only
+    }
     for (const auto & c : cand) {
       if (!c.empty() && isAscii(c) && !used.count(toLower(c))) {
         lab = c;
         break;
       }
+    }
+    if (!domain_.translation_only_types.empty() && used.count(toLower(lab))) {
+      throw std::invalid_argument("translation label collides with a reserved symbol");
     }
     label_[o] = lab;
     used.insert(toLower(lab));
@@ -318,7 +357,7 @@ std::vector<std::string> Translator::knownNames(const std::string & o) const
   if (auto it = names_.find(o); it != names_.end()) {
     out = it->second;
   }
-  if (auto it = learned_.find(o); it != learned_.end()) {
+  if (auto it = learned_.find(o); it != learned_.end() && !bound_context_ids_.count(o)) {
     out.insert(out.end(), it->second.begin(), it->second.end());
   }
   return out;
@@ -357,7 +396,9 @@ std::vector<std::string> Translator::mentionedObjects(const std::string & text) 
 std::string Translator::modelGoal(const std::string & goal_ids) const
 {
   const auto g = toModel(toLower(goal_ids));
-  const auto v = validate(g, domain_, lab_objects_, grammar_.goalPredicates);
+  const auto v = domain_.translation_only_types.empty() ?
+    validate(g, domain_, lab_objects_, grammar_.goalPredicates) :
+    validate_strict(g, domain_, lab_objects_, grammar_.goalPredicates);
   if (!v.goal || *v.goal == "NONE") {
     std::string why;
     for (const auto & n : v.notes) {
@@ -543,7 +584,9 @@ Result Translator::translate(const std::string & cmd)
   res.cmd = cmd;
   res.raw = gen.text;
   res.seconds = gen.seconds;
-  const auto v = validate(gen.text, domain_, lab_objects_, grammar_.goalPredicates);
+  const auto v = domain_.translation_only_types.empty() ?
+    validate(gen.text, domain_, lab_objects_, grammar_.goalPredicates) :
+    validate_strict(gen.text, domain_, lab_objects_, grammar_.goalPredicates);
   if (!v.goal) {
     res.kind = "invalid";
     res.notes = v.notes;
@@ -631,6 +674,7 @@ Result Translator::translate(const std::string & cmd)
   mapTokens(goal, [&](const std::string & t) {
       auto it = type_of_.find(t);
       if (it != type_of_.end() && it->second != "robot" && !mentioned.count(t) &&
+        !bound_context_ids_.count(t) &&
         std::find(res.unsupported.begin(), res.unsupported.end(), t) == res.unsupported.end())
       {
         res.unsupported.push_back(t);
@@ -709,6 +753,9 @@ std::optional<std::string> Translator::resolve(const std::string & word, const s
 
 void Translator::learn(const std::string & word, const std::string & object)
 {
+  if (bound_context_ids_.count(object)) {
+    throw std::invalid_argument("cannot persist a request-bound context alias");
+  }
   auto & lst = learned_[object];
   if (std::find(lst.begin(), lst.end(), word) == lst.end()) {
     lst.push_back(word);
@@ -887,3 +934,4 @@ std::pair<std::string, Result> Conversation::command(const std::string & cmd, bo
 }
 
 }  // namespace robot_planner::nl
+

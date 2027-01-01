@@ -1,0 +1,30 @@
+# Context-bound translation view
+The executable domain and object inventory remain authoritative. A request-specific
+translation-only copy may expose configured unary virtual goal predicates and an
+explicit set of admitted virtual context identifiers. It must not add executable
+actions or alter the executable domain. The caller owns request admission,
+freshness and virtual-goal lowering; this first component does not publish goals.
+Unknown/colliding symbols are errors. With no admitted context the grammar cannot
+produce virtual goals. Strict validation rejects conflicting atoms rather than
+silently retaining just the last one. Existing ordinary translator behavior is
+unchanged.
+
+The new C++ `TranslationView` constructor path in `Translator` retains the
+existing prompt format and typed grammar. Its isolated virtual type cannot match
+even an executable parameter of type `object`; learned aliases for these
+request-bound identifiers cannot persist. The trusted caller can supply a
+request-bound identifier without requiring it to be spelled in the utterance,
+but cannot add another virtual identifier to the translator while processing
+that request. A real context adapter must check recipient scope independently
+of model output, snapshot revision and expiry, lower the result, and then verify
+against the executable domain. Only ordinary executable goals may reach the
+gateway. Do not enable the view in the existing NL node before that adapter
+exists. For ordinary callers the original constructor and conflict behavior are
+unchanged. A separate scope/cardinality/intent gate, final current-problem
+validation and model/token budget remain integration requirements.
+
+Verification (2027-01-01): native C++17 test suite compiled directly from
+the production NL, merge and zone sources with GoogleTest; 26/26 passed
+including the two new view/translator tests. Existing talk.cpp precedence
+warning unchanged. Model generation in these unit tests is explicitly scripted;
+this checks the runtime contract, not model accuracy or physical execution.

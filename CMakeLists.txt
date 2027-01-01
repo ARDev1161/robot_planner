@@ -268,6 +268,10 @@ if(BUILD_TESTING)
     target_compile_definitions(test_nl PRIVATE TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(test_nl robot_planner_nl)
   endif()
+  ament_add_gtest(test_translation_view test/test_translation_view.cpp)
+  if(TARGET test_translation_view)
+    target_link_libraries(test_translation_view robot_planner_nl)
+  endif()
   ament_add_gtest(test_world test/test_world.cpp)
   if(TARGET test_world)
     target_compile_definitions(test_world PRIVATE TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
@@ -283,4 +287,5 @@ if(ROBOT_PLANNER_ENABLE_SEMANTIC_MAP)
 endif()
 
 ament_package()
+
 

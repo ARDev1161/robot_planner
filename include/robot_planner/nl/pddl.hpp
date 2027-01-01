@@ -32,6 +32,9 @@ struct Domain
   std::map<std::string, std::vector<std::size_t>> functional;
   std::vector<std::string> actions;                             // action names, in order
 
+  // Only for translator-only views; never part of the executable domain.
+  std::set<std::string> translation_only_types;
+
   bool isSubtype(std::string type, const std::string & parent) const;
 };
 
